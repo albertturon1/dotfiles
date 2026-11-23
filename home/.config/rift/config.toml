@@ -61,8 +61,16 @@ workspace_names = ["1", "2", "3", "A", "D", "E", "F", "Q", "S", "W"]
 # Q and W start with an accordion root, like AeroSpace's `layout --root h_accordion`. `stacked_root` keeps the tree a
 # traditional one (windows can still be joined into groups); `layout = "stack"` would flatten it.
 workspace_rules = [
-  { workspace = "Q", layout = "traditional", stacked_root = true },
-  { workspace = "W", layout = "traditional", stacked_root = true },
+  { workspace = "1", display = "builtin" },
+  { workspace = "2", display = "builtin" },
+  { workspace = "3", display = "builtin" },
+  { workspace = "A", display = "external" },
+  { workspace = "D", display = "external" },
+  { workspace = "E", display = "external" },
+  { workspace = "F", display = "external" },
+  { workspace = "S", display = "external" },
+  { workspace = "Q", layout = "traditional", stacked_root = true, display = "external" },
+  { workspace = "W", layout = "traditional", stacked_root = true, display = "external" },
 ]
 
 [[virtual_workspaces.app_rules]]
