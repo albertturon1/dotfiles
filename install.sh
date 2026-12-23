@@ -94,7 +94,7 @@ stow_dotfiles() {
 install_packages() {
     echo 'Installing missing Brewfile packages...'
     HOMEBREW_NO_AUTO_UPDATE=1 brew bundle --no-upgrade --file="$DOTFILES_DIR/Brewfile" || return 1
-    check_tools stow skhd aerospace || return 1
+    check_tools stow || return 1
     if [[ -f "$WEB_TOOLS_DIR/package.json" ]]; then check_tools node npm || return 1; fi
 }
 
@@ -166,40 +166,6 @@ install_plannotator() {
     COMPLETED+=$'\n  - Plannotator installed at pinned version'
 }
 
-skhd_is_ready() {
-    [[ "$1" =~ Daemon\ running:[[:space:]]+Yes ]] &&
-    [[ "$1" =~ Hotkeys\ functional:[[:space:]]+Yes ]] &&
-    [[ ! "$1" =~ Input\ Monitoring:[[:space:]]+Denied ]]
-}
-
-start_services() {
-    local status attempt
-    status="$(skhd --status 2>&1)" || status=""
-    if skhd_is_ready "$status"; then
-        SKIPPED+=$'\n  - skhd already running'
-    elif skhd --start-service; then
-        for attempt in 1 2 3 4 5; do
-            sleep 1
-            status="$(skhd --status 2>&1)" || status=""
-            skhd_is_ready "$status" && break
-        done
-        if skhd_is_ready "$status"; then
-            COMPLETED+=$'\n  - skhd started'
-        else
-            fail 'skhd is not ready; see its status below' || true
-            printf '%s\n' "$status"
-        fi
-    else
-        fail 'Could not start the skhd service' || true
-    fi
-    # Autostart is configured in .aerospace.toml.
-    if open -a AeroSpace; then
-        COMPLETED+=$'\n  - AeroSpace launch requested'
-    else
-        fail 'Could not launch AeroSpace' || true
-    fi
-}
-
 main() {
     local mode="${1:-install}"
     if [[ "$#" -gt 1 ]]; then echo 'Usage: ./install.sh [install|check|update]' >&2; return 1; fi
@@ -224,7 +190,7 @@ main() {
     stow_dotfiles check || { fail 'Dotfile conflicts detected; configuration was not linked'; return 1; }
     COMPLETED+=$'\n  - Dotfiles checked for conflicts'
     if [[ "$mode" == check ]]; then
-        check_tools skhd aerospace || return 1
+        check_tools || return 1
         if [[ -f "$WEB_TOOLS_DIR/package.json" ]]; then check_tools node npm || return 1; fi
         HOMEBREW_NO_AUTO_UPDATE=1 brew bundle check --no-upgrade --file="$DOTFILES_DIR/Brewfile" || { fail 'Brewfile dependency check failed; inspect the Homebrew output'; return 1; }
         COMPLETED+=$'\n  - Dependencies checked; no installation performed'
@@ -245,7 +211,6 @@ main() {
     configure_shell_and_git || { fail 'Shell or Git configuration failed'; return 1; }
     install_fff || fail 'FFF MCP installation failed' || true
     install_plannotator || fail 'Plannotator installation failed' || true
-    start_services
     echo 'Restart your terminal to load shell configuration.'
     [[ -z "$FAILED" ]]
 }

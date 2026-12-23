@@ -2,10 +2,6 @@
 brew "stow"
 brew "node"  # Node/npm for Pi web-tools runtime dependencies
 
-cask "nikitabobko/tap/aerospace"
-tap "jackielii/tap"
-cask "jackielii/tap/skhd-zig"
-
 # Tools with configs in dotfiles
 brew "neovim"
 brew "tree-sitter"

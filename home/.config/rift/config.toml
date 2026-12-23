@@ -1,4 +1,4 @@
-# rift config, migrated from home/.aerospace.toml and home/.config/skhd/skhdrc.
+# Rift keybindings and workspace configuration.
 # Reference: rift.default.toml in the Rift fork repository.
 # All shortcuts use AltLeft so the right Option key stays free for Polish characters.
 
@@ -11,7 +11,7 @@ mouse_hides_on_focus = false
 animate = false
 
 [settings.borders]
-# Rift drives JankyBorders itself: hidden in stacks and with fewer than two windows visible (the rule of AeroSpace's
+# Rift drives JankyBorders itself: hidden in stacks and with fewer than two windows visible (the former rule of
 # borders-toggle.sh).
 enabled = true
 
@@ -24,6 +24,7 @@ enabled = true
 mode = "active"
 display_style = "label"
 active_label = "name"
+current_display_only = false
 
 [settings.ui.stack_line]
 enabled = false
@@ -33,6 +34,12 @@ enabled = false
 
 [settings.layout]
 mode = "traditional"
+
+[settings.gestures]
+enabled = true
+skip_empty = true
+consume_dock_swipe = true
+haptics_enabled = false
 
 [settings.layout.traditional]
 equalize_nodes = true
@@ -61,7 +68,7 @@ preserve_focus_per_workspace = true
 workspace_auto_back_and_forth = false
 workspace_names = ["1", "2", "3", "A", "D", "E", "F", "Q", "S", "W"]
 
-# Q and W start with an accordion root, like AeroSpace's `layout --root h_accordion`. `stacked_root` keeps the tree a
+# Q and W start with an accordion root. `stacked_root` keeps the tree a
 # traditional one (windows can still be joined into groups); `layout = "stack"` would flatten it.
 workspace_rules = [
   { workspace = "1", display = "builtin" },
@@ -72,8 +79,8 @@ workspace_rules = [
   { workspace = "E", display = "external" },
   { workspace = "F", display = "external" },
   { workspace = "S", display = "external" },
-  { workspace = "Q", layout = "traditional", stacked_root = true, display = "external" },
-  { workspace = "W", layout = "traditional", stacked_root = true, display = "external" },
+  { workspace = "Q", layout = "stack", stacked_root = true, display = "external" },
+  { workspace = "W", layout = "stack", stacked_root = true, display = "external" },
 ]
 
 [[virtual_workspaces.app_rules]]
@@ -135,7 +142,7 @@ app_id = "com.apple.systempreferences"
 floating = true
 
 [keys]
-# Float or tile only the focused window (AeroSpace: lalt - z, moved to lalt - x, now lalt - c).
+# Float or tile only the focused window.
 "AltLeft + C" = "toggle_window_floating"
 
 "AltLeft + H" = { move_focus_in_group = "left" }
@@ -148,7 +155,7 @@ floating = true
 "AltLeft + Shift + K" = { move_node = "up" }
 "AltLeft + Shift + L" = { move_node = "right" }
 
-# AeroSpace lalt - 0x2C (Slash) switched the root to accordion; toggle_stack does the same.
+# AltLeft + Slash switches the root to accordion; toggle_stack does the same.
 "AltLeft + Slash" = "toggle_stack"
 "AltLeft + Comma" = "toggle_orientation"
 # Joining on Ctrl: Alt+Shift+arrows are word selection in text fields.
@@ -195,8 +202,8 @@ floating = true
 "AltLeft + Shift + S" = { move_window_to_workspace = 8 }
 "AltLeft + Shift + W" = { move_window_to_workspace = 9 }
 
-# AeroSpace service mode (lalt + shift - semicolon): esc reloads and returns, r resets layout, f toggles floating.
-# Not mapped: AeroSpace "close-all-windows-but-current" (backspace) and "flatten-workspace-tree" (r).
+# Service mode (AltLeft + Shift + Semicolon): Escape reloads and returns, R resets layout, F toggles floating.
+# Close-all-windows-but-current and flatten-workspace-tree are not mapped.
 # "balance" is the nearest rift command for r.
 [binding_modes.service]
 "Escape" = ["reload_config", { binding_mode = "default" }]

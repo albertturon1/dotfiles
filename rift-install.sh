@@ -9,7 +9,35 @@ set -euo pipefail
 DOTFILES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="$HOME/.local/bin"
 AGENT="$HOME/Library/LaunchAgents/git.acsandmann.rift.plist"
+LOG_DIR="$HOME/Library/Logs"
+APPLICATIONS_DIR="$HOME/Applications"
+APP_ID="local.rift.launcher"
 ASSET="rift-fork-macos-arm64.tar.gz"
+
+install_launcher_app() {
+    local app="$APPLICATIONS_DIR/Rift.app" staged="$tmp/Rift.app" plist
+    if [[ -e "$app" || -L "$app" ]]; then
+        if [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null)" != "$APP_ID" ]]; then
+            echo "rift-install: another application already exists at $app" >&2
+            return 1
+        fi
+    else
+        mkdir -p "$APPLICATIONS_DIR"
+        /usr/bin/osacompile -o "$staged" \
+            -e 'on run' \
+            -e 'do shell script (quoted form of (POSIX path of (path to home folder) & ".local/bin/rift"))' \
+            -e 'end run'
+        plist="$staged/Contents/Info.plist"
+        /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string $APP_ID" "$plist"
+        /usr/libexec/PlistBuddy -c 'Add :LSUIElement bool true' "$plist"
+        /usr/bin/codesign --force --sign - "$staged"
+        /bin/mv -n "$staged" "$APPLICATIONS_DIR/"
+    fi
+    /usr/bin/codesign --verify -R="identifier \"$APP_ID\"" "$app"
+    local launch_services="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework"
+    "$launch_services/Support/lsregister" -f "$app"
+    echo "Rift launcher available at $app"
+}
 
 [[ "$(uname -m)" == arm64 ]] || { echo 'rift-install: the prebuilt fork is Apple Silicon only' >&2; exit 1; }
 tmp="$(mktemp -d)"
@@ -46,7 +74,28 @@ for name in rift-fork rift-cli; do
     fi
 done
 
-mkdir -p "$HOME/Library/LaunchAgents"
+cat > "$tmp/rift" <<'SCRIPT'
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 0 ]; then
+    echo 'Usage: rift' >&2
+    exit 2
+fi
+
+domain="gui/$(id -u)"
+service="$domain/git.acsandmann.rift"
+if launchctl print "$service" >/dev/null 2>&1; then
+    exec launchctl kickstart "$service"
+fi
+exec launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/git.acsandmann.rift.plist"
+SCRIPT
+if ! cmp -s "$tmp/rift" "$BIN_DIR/rift" || [[ ! -x "$BIN_DIR/rift" ]]; then
+    install -m 755 "$tmp/rift" "$BIN_DIR/rift.new"
+    mv -f "$BIN_DIR/rift.new" "$BIN_DIR/rift"
+fi
+
+mkdir -p "$HOME/Library/LaunchAgents" "$LOG_DIR"
 cat > "$tmp/agent.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -61,8 +110,8 @@ cat > "$tmp/agent.plist" <<PLIST
     </dict>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/><key>Crashed</key><true/></dict>
-    <key>StandardOutPath</key><string>/tmp/rift_fork.out.log</string>
-    <key>StandardErrorPath</key><string>/tmp/rift_fork.err.log</string>
+    <key>StandardOutPath</key><string>$LOG_DIR/rift-fork.out.log</string>
+    <key>StandardErrorPath</key><string>$LOG_DIR/rift-fork.err.log</string>
     <key>ProcessType</key><string>Interactive</string>
     <key>LimitLoadToSessionType</key><string>Aqua</string>
     <key>Nice</key><integer>-20</integer>
@@ -77,4 +126,6 @@ if [[ $changed -eq 1 ]] || ! cmp -s "$tmp/agent.plist" "$AGENT" 2>/dev/null; the
 else
     echo 'Rift fork is already up to date.'
 fi
+"$BIN_DIR/rift"
+install_launcher_app
 echo 'If Rift reports a missing permission: System Settings > Privacy & Security > Accessibility > enable rift-fork (once for this binary).'
