@@ -116,6 +116,8 @@ configure_shell_and_git() {
         git config --global core.excludesfile "$HOME/.gitignore_global" || return 1
         COMPLETED+=$'\n  - Git ignore configuration added'
     fi
+    git -C "$DOTFILES_DIR" config --local core.hooksPath .githooks || return 1
+    COMPLETED+=$'\n  - Dotfiles Git hooks enabled'
 }
 
 # Runs a remote installer. The URL must name a commit (40 hex characters), never a branch or a website, so a moved target can't change what runs.

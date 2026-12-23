@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+
+while read -r local_ref local_oid remote_ref _remote_oid; do
+    [[ "$remote_ref" == refs/heads/main && "$local_ref" != '(delete)' ]] || continue
+
+    read -r mode type revision _path <<< "$(git ls-tree "$local_oid" -- vendor/rift)"
+    if [[ "$mode" != 160000 || "$type" != commit || ! "$revision" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+        echo 'Push blocked: outgoing main must pin the vendor/rift submodule.' >&2
+        exit 1
+    fi
+    repo="$(git config --blob "$local_oid:.gitmodules" --get submodule.vendor/rift.url)" || {
+        echo 'Push blocked: outgoing main has no Rift repository URL.' >&2
+        exit 1
+    }
+    build="build-${revision:0:12}"
+    download="${repo%.git}/releases/download/$build/rift-fork-macos-arm64.tar.gz"
+    for asset in "$download" "$download.sha256"; do
+        if ! curl --fail --silent --show-error --location --head --output /dev/null \
+            --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-time 20 -- "$asset"; then
+            echo "Push blocked: could not reach $asset. Publish Rift $build or retry when GitHub is reachable." >&2
+            exit 1
+        fi
+    done
+done
