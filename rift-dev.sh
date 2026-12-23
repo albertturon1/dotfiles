@@ -1,13 +1,12 @@
 #!/bin/bash
 # Development helper for our Rift fork, the submodule vendor/rift (branch `dotfiles`: ONE commit on top of upstream).
 #
-#   rift-dev.sh build     build, sign with the local certificate (if there is one), install and restart Rift
+#   rift-dev.sh build     build the app, update the shared installation, and restart Rift in this session
 #   rift-dev.sh test      run the fork's tests
 #   rift-dev.sh update    rebase the fork's commit onto the latest upstream main and run the tests
 #   rift-dev.sh publish   build and upload the binaries as the release `build-<sha>` of the fork (what rift-install.sh
 #                         downloads); the fork's branch has to be pushed first
 #   rift-dev.sh ship      push the branch, publish, and stage the new submodule pointer (you commit it)
-#   rift-dev.sh cert      create the local signing certificate once (it keeps the Accessibility permission across builds)
 #
 # Keep the fork a single commit: `git -C vendor/rift commit --amend` after a change, never a second commit. That makes
 # the rebase in `update` one conflict resolution at most.
@@ -15,9 +14,9 @@ set -euo pipefail
 
 DOTFILES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FORK_DIR="$DOTFILES_DIR/vendor/rift"
-CERT_NAME="Rift Fork Local Signing"
-IDENTIFIER="local.rift-fork"
 BRANCH="dotfiles"
+build_stage=""
+trap 'if [[ -n "$build_stage" ]]; then rm -rf -- "$build_stage"; fi' EXIT
 
 fork() { git -C "$FORK_DIR" "$@"; }
 
@@ -25,24 +24,18 @@ need_branch() {
     [[ "$(fork branch --show-current)" == "$BRANCH" ]] || { echo "vendor/rift is not on the $BRANCH branch (git -C vendor/rift checkout $BRANCH)" >&2; exit 1; }
 }
 
-# Build the binaries into $1 (rift-fork, rift-cli), signed when the certificate exists.
 build_into() {
-    local out="$1"
-    (cd "$FORK_DIR" && cargo build --release --bin rift --bin rift-cli)
+    local out="$1" revision="${2:-}"
+    (cd "$FORK_DIR" && RIFT_BUILD_REVISION="$revision" cargo build --locked --release --bin rift --bin rift-cli)
     cp "$FORK_DIR/target/release/rift" "$out/rift-fork"
     cp "$FORK_DIR/target/release/rift-cli" "$out/rift-cli"
-    if security find-identity -p codesigning 2>/dev/null | grep -q "$CERT_NAME"; then
-        codesign --force -s "$CERT_NAME" -i "$IDENTIFIER" "$out/rift-fork"
-    else
-        echo "No signing certificate ($CERT_NAME): the binary keeps its ad-hoc signature, so Accessibility must be granted again after each build. Run: rift-dev.sh cert"
-    fi
+    bash "$DOTFILES_DIR/rift-app/package.sh" "$out" "$out/Rift Fork.app" "$revision"
 }
 
 cmd_build() {
-    local stage; stage="$(mktemp -d)"
-    trap 'rm -rf "$stage"' RETURN
-    build_into "$stage"
-    RIFT_BINARY_DIR="$stage" "$DOTFILES_DIR/rift-install.sh"
+    build_stage="$(mktemp -d)"
+    build_into "$build_stage"
+    RIFT_BINARY_DIR="$build_stage" "$DOTFILES_DIR/rift-install.sh" --update-app
 }
 
 cmd_test() { (cd "$FORK_DIR" && cargo test --lib); }
@@ -61,59 +54,70 @@ cmd_update() {
     echo 'Rebased and tested. Next: rift-dev.sh build (try it), then rift-dev.sh ship.'
 }
 
-cmd_publish() {
+publish_build() {
+    local mode="$1" full sha url repo asset release_state
     need_branch
     [[ -z "$(fork status --porcelain)" ]] || { echo 'vendor/rift has uncommitted changes' >&2; exit 1; }
-    local full sha repo asset stage
     full="$(fork rev-parse HEAD)"; sha="${full:0:12}"
-    [[ "$(fork ls-remote origin "refs/heads/$BRANCH" | cut -f1)" == "$full" ]] || { echo "The $BRANCH branch is not pushed to origin at this commit (git -C vendor/rift push --force-with-lease origin $BRANCH)" >&2; exit 1; }
-    repo="$(fork remote get-url origin)"; repo="${repo%.git}"; repo="${repo#https://github.com/}"
+    if [[ "$mode" == publish && "$(fork ls-remote origin "refs/heads/$BRANCH" | cut -f1)" != "$full" ]]; then
+        echo "The $BRANCH branch is not pushed at $full. Use ./rift-dev.sh ship." >&2
+        exit 1
+    fi
+    url="$(fork remote get-url origin)"; url="${url%.git}"; repo="${url#https://github.com/}"
     asset="rift-fork-macos-arm64.tar.gz"
-    stage="$(mktemp -d)"; trap 'rm -rf "$stage"' RETURN
-    build_into "$stage"
-    (cd "$stage" && tar -czf "$asset" rift-fork rift-cli && shasum -a 256 "$asset" > "$asset.sha256")
-    gh release delete "build-$sha" --repo "$repo" --yes --cleanup-tag >/dev/null 2>&1 || true
-    gh release create "build-$sha" "$stage/$asset" "$stage/$asset.sha256" --repo "$repo" --target "$full" \
-        --title "build-$sha" --notes "Binaries built on the developer's Mac from $full: rift-fork (the window manager) and rift-cli."
+    release_state="$(gh release view "build-$sha" --repo "$repo" --json isDraft,targetCommitish \
+        --jq 'if .isDraft then .targetCommitish else "published" end' 2>/dev/null || true)"
+    if [[ "$release_state" == published ]]; then
+        verify_release "$url" "$sha" "$asset"
+        if [[ "$mode" == ship ]]; then fork push --force-with-lease origin "$full:refs/heads/$BRANCH"; fi
+        published_revision="$full"
+        echo "Rift build-$sha is already published."
+        return
+    fi
+    if [[ -n "$release_state" && "$release_state" != "$full" ]]; then
+        echo "The draft for build-$sha points at $release_state instead of $full." >&2
+        exit 1
+    fi
+    build_stage="$(mktemp -d)"
+    build_into "$build_stage" "$full"
+    (cd "$build_stage" && tar -czf "$asset" 'Rift Fork.app' && shasum -a 256 "$asset" > "$asset.sha256")
+    [[ "$(fork rev-parse HEAD)" == "$full" && -z "$(fork status --porcelain)" ]] || {
+        echo 'vendor/rift changed during the release build. Run ship again.' >&2
+        exit 1
+    }
+    if [[ "$mode" == ship ]]; then fork push --force-with-lease origin "$full:refs/heads/$BRANCH"; fi
+    if [[ "$release_state" == "$full" ]]; then
+        gh release upload "build-$sha" "$build_stage/$asset" "$build_stage/$asset.sha256" --repo "$repo" --clobber
+        gh release edit "build-$sha" --repo "$repo" --draft=false
+    else
+        gh release create "build-$sha" "$build_stage/$asset" "$build_stage/$asset.sha256" --repo "$repo" --target "$full" \
+            --title "build-$sha" --notes "Rift Fork.app built on the developer's Mac from $full."
+    fi
+    verify_release "$url" "$sha" "$asset"
+    published_revision="$full"
     echo "Published build-$sha."
 }
 
-cmd_ship() {
-    need_branch
-    fork push --force-with-lease origin "$BRANCH"
-    cmd_publish
-    git -C "$DOTFILES_DIR" add vendor/rift
-    echo "Staged the new vendor/rift pointer in the dotfiles. Commit it: git commit -m 'chore(rift): update the fork'"
+verify_release() {
+    local base="$1/releases/download/build-$2" filename
+    for filename in "$3" "$3.sha256"; do
+        curl --fail --silent --show-error --location --head --output /dev/null \
+            --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-time 20 "$base/$filename"
+    done
 }
 
-cmd_cert() {
-    if security find-identity -p codesigning 2>/dev/null | grep -q "$CERT_NAME"; then echo "Certificate '$CERT_NAME' already exists."; return; fi
-    local dir pw; dir="$(mktemp -d)"; pw="$(openssl rand -hex 12)"; trap 'rm -rf "$dir"' RETURN
-    cat > "$dir/cert.cnf" <<'CNF'
-[req]
-distinguished_name = dn
-x509_extensions = ext
-prompt = no
-[dn]
-CN = Rift Fork Local Signing
-[ext]
-basicConstraints = critical,CA:false
-keyUsage = critical,digitalSignature
-extendedKeyUsage = critical,codeSigning
-CNF
-    openssl req -x509 -newkey rsa:2048 -nodes -keyout "$dir/key.pem" -out "$dir/cert.pem" -days 3650 -config "$dir/cert.cnf" 2>/dev/null
-    openssl pkcs12 -export -inkey "$dir/key.pem" -in "$dir/cert.pem" -out "$dir/rift.p12" -passout "pass:$pw" -name "$CERT_NAME" \
-        -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
-    security import "$dir/rift.p12" -k "$HOME/Library/Keychains/login.keychain-db" -P "$pw" -T /usr/bin/codesign
-    echo "Created '$CERT_NAME' in the login keychain."
+cmd_ship() {
+    local published_revision
+    publish_build ship
+    git -C "$DOTFILES_DIR" update-index --cacheinfo "160000,$published_revision,vendor/rift"
+    echo "Staged the new vendor/rift pointer in the dotfiles. Commit it: git commit -m 'chore(rift): update the fork'"
 }
 
 case "${1:-help}" in
     build) cmd_build ;;
     test) cmd_test ;;
     update) cmd_update ;;
-    publish) cmd_publish ;;
+    publish) publish_build publish ;;
     ship) cmd_ship ;;
-    cert) cmd_cert ;;
     *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

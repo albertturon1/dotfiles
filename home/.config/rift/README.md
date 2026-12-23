@@ -9,8 +9,8 @@ Rift is a fork (see the fork repository) and does everything itself: group focus
 JankyBorders border (`[settings.borders]`). `config.toml` runs no helper: do not add Go, Python, shell or Node scripts for a
 handler. A behaviour that is missing belongs in the fork, with a test next to it.
 
-The config only loads with the fork: stock Rift stops on the new keys. The Accessibility permission and the signing
-certificate belong to one machine each (see the fork's `rebuild.sh`).
+The config only loads with the fork: stock Rift stops on the new keys. Each macOS account approves Accessibility for
+the shared `/Applications/Rift Fork.app` and runs it in its own login session.
 
 ## The fork
 
@@ -23,8 +23,19 @@ repository on GitHub. It is also the working copy: change code there, run `./rif
 | Build, sign, install and restart Rift | `./rift-dev.sh build` |
 | Take the newest upstream Rift | `./rift-dev.sh update` (rebase onto `upstream/main`, then the tests) |
 | Publish a new version | `./rift-dev.sh ship`, then commit the staged `vendor/rift` pointer |
-| Install on another machine | `./install.sh` or `./rift-install.sh` (downloads the build for the pinned commit) |
+| Install or update on another Mac | `git pull`, then `./install.sh` |
+| Install or update only Rift | `./rift-install.sh` |
 
-`rift-dev.sh cert` creates a local signing certificate once: with it the Accessibility permission survives every
-rebuild on this machine. Other machines need no certificate, only the permission once per downloaded binary. The
-published binaries are release assets of the fork (`build-<sha>`), not files in git.
+The installer installs the build pinned by the current dotfiles commit and removes the old dotfiles launchers
+and Homebrew Rift installations. Further accounts reuse a matching shared app and its bundled CLI. Run the
+installer in another account to attach its agent or reload it after an update. An existing agent also picks up
+the new app at its next login.
+
+On the publishing Mac, amend the fork commit and run `./rift-dev.sh ship`. This builds the app from the committed
+fork, publishes the archive and checksum, then stages the submodule pointer. A push of the current dotfiles
+`main` is blocked if the local fork or installer has unpublished edits, the fork commit differs from the outgoing
+pointer, or the release is missing.
+
+The published build includes the signed app. Set `RIFT_SIGN_IDENTITY` to an available Developer ID Application
+identity on the publishing Mac to keep the signing identity across releases. Without it, the build is signed ad hoc and
+macOS may request Accessibility again after an app update.

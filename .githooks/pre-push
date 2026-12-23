@@ -1,6 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 
+fork_git() (
+    for variable in $(git rev-parse --local-env-vars); do unset "$variable"; done
+    git -C vendor/rift "$@"
+)
+
 while read -r local_ref local_oid remote_ref _remote_oid; do
     [[ "$remote_ref" == refs/heads/main && "$local_ref" != '(delete)' ]] || continue
 
@@ -8,6 +13,21 @@ while read -r local_ref local_oid remote_ref _remote_oid; do
     if [[ "$mode" != 160000 || "$type" != commit || ! "$revision" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
         echo 'Push blocked: outgoing main must pin the vendor/rift submodule.' >&2
         exit 1
+    fi
+    if [[ "$local_oid" == "$(git rev-parse HEAD)" ]]; then
+        if [[ -e vendor/rift/.git ]]; then
+            fork_status="$(fork_git status --porcelain --untracked-files=normal)"
+            fork_head="$(fork_git rev-parse HEAD)"
+            if [[ -n "$fork_status" || "$fork_head" != "$revision" ]]; then
+                echo 'Push blocked: outgoing main does not include the local Rift work. Commit the fork, run ./rift-dev.sh ship, then commit the staged vendor/rift pointer.' >&2
+                exit 1
+            fi
+        fi
+        installer_changes="$(git status --porcelain --untracked-files=normal -- install.sh rift-install.sh rift-dev.sh rift-app .gitmodules .githooks/pre-push)"
+        if [[ -n "$installer_changes" ]]; then
+            echo 'Push blocked: commit the current Rift installer and release scripts before publishing dotfiles.' >&2
+            exit 1
+        fi
     fi
     repo="$(git config --blob "$local_oid:.gitmodules" --get submodule.vendor/rift.url)" || {
         echo 'Push blocked: outgoing main has no Rift repository URL.' >&2
