@@ -2,13 +2,21 @@
 
 Worked cases for [SKILL.md](SKILL.md). Pick the nearest one; adapt the shape, not the wording. `<artifacts>` stands for the run's artifact directory from step 5.
 
+## Choose a model with the active account
+
+- The plan names the files, expected behavior, and test. Use the precise-edit candidates in [model preferences](../../models.md). If two permitted providers offer the same model, use the session's preferred route and the model ID from that route.
+- The user is waiting for a review result. Compare the eligible review candidates for speed and cost. A review that can run in the background leaves more room to prioritize cost.
+- The user requests a model the active account cannot run as a child. Report the mismatch and use an alternative only if the user allowed it. When the request leaves the model open, choose another eligible review candidate.
+
+For planning in a large unfamiliar repo, give each authorized code-exploration delegate a distinct question and source area. Ask for the answer, file and line evidence, and unresolved questions. The planner verifies the code contracts that drive the decision and records them in the plan for the execution session.
+
 ## Do it yourself
 
 - A two-file rename. The brief costs as much as the edit.
 - "Make the settings screen feel better." The design decision is open, and nothing can check done.
 - A fix that depends on what was said ten messages ago and was never written down. Write it down first, then decide again.
 
-## Implement in the background (cheap tier)
+## Implement in the background
 
 Situation: the decisions are closed in the user's spec and the conversation moves on to the next feature.
 
@@ -24,9 +32,9 @@ Done when, with evidence you choose:
 Report: for each command its text, exit code, output file path, excerpt; PASS/FAIL per line above; processes started with ports; artifact paths.
 ```
 
-Post-check: compare the baseline, read `git diff HEAD`, then rerun the check that matters most to you.
+Post-check: compare the complete task diff and targeted check against the dispatch baseline.
 
-## Verify with a browser (cheap tier)
+## Verify with a browser
 
 Situation: the change is finished, and you want proof in the real UI without spending the main context.
 
@@ -43,20 +51,22 @@ Report: per outcome PASS/FAIL/NOT-COVERED with the reason, absolute screenshot p
 
 Post-check: open at least one screenshot you choose yourself.
 
-## Review (strong tier)
+## Review a delegated state change
 
 ```
 Role: review. Make no change inside the repository.
-Goal: find defects in the uncommitted change (`git diff HEAD`) against the decisions in <location>.
+Goal: apply review-delegated-change to the autosave patch, including new files.
+Scope: <changed paths>, compared with <dispatch baseline>.
+Constraints: one transition function owns save state; an older response must
+not replace the latest saved version. See <plan> for the state table.
 Artifact directory: <artifacts>
-Done when: every changed file is listed with "no finding" or a finding that names the input and the wrong output.
-Mark each finding confirmed (a reproduction script and its output saved in <artifacts>), unverified (say how to check), or style.
-Report: findings ranked by severity.
+Report: blocking findings with locations and failing event order, uncovered
+behavior, and the exact replay command for any observed regression.
 ```
 
-Post-check: compare the baseline. Rerun the reproduction of the finding that would cost most if wrong. Treat `unverified` findings as questions, not defects.
+Post-check: resolve material findings before accepting. If an observation determines whether the patch is accepted, rerun it in isolation.
 
-## Research (cheap or strong tier)
+## Research
 
 ```
 Role: research. Make no change inside the repository.
@@ -81,7 +91,7 @@ Post-check: open the source of the claim you rely on most.
 
 Decisions go stale quickly, so keep them out of the repository and scope them to one task.
 
-- Large task: the user runs `/to-spec` and keeps the result out of the repository. You never invoke it. Ask the user where the spec lives, then name its "Implementation Decisions", "Testing Decisions", and "Out of Scope" sections in the brief. The user stories add length without adding frame.
+- Large task: point to the existing plan or spec and name the sections that govern the assigned slice. Include implementation constraints, acceptance checks, and boundaries on scope.
 - Medium task: a short decisions note in the scratchpad directory, deleted when the task ends.
 - Small task: the decisions sit in the brief; no file.
 

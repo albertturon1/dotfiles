@@ -19,7 +19,7 @@ A message asking why, whether, how, or "what do you think" is a question. Answer
 
 ## Delegation
 
-Delegate through the harness's own mechanism. Load `delegate` for model choice, git behavior, and the post-check.
+When the user authorizes delegation, load `delegate` before dispatch. Plain-language requests to delegate count. Use the harness's own mechanism.
 
 ## Git
 
@@ -32,7 +32,8 @@ Do not commit, push, merge, or change branches unless the user's message asks fo
 
 ## Invariants
 
-- Before reporting a change done, find every invariant the app relies on but does not enforce explicitly (in code, types, or a test). Enforce it or name it in the report.
+- State each affected invariant and the inputs or states it applies to. Enforce it with types, boundary validation, or explicit transitions where possible. Before reporting the change done, enforce or explicitly report any affected invariant the code still relies on implicitly.
+- Use property-based tests when a runtime invariant spans many combinations of inputs or events. Check state invariants after each transition where they must hold.
 
 ## No implicit state machines
 

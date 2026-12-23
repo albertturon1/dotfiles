@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: Delegate work to another model or subagent, down to a cheaper model for mechanical work or up to a stronger one for review. Use when the user says delegate, "zleć", "deleguj", subagent, haiku, flash, or asks another model for a second opinion.
+description: Scope and dispatch authorized delegation, select the model for the task, and check the result. Use when the user asks to delegate, including "deleguj" or "zleć", or requests a subagent or another model's review.
 ---
 
 # Delegate
@@ -16,30 +16,36 @@ Worked cases: [EXAMPLES.md](EXAMPLES.md).
 
    Do it yourself when the task is small, a design decision is still open, or nothing can check the result. When the user said "deleguj" and one condition fails, name it and ask. Done when all three hold, or you named the failing one.
 
-2. **Role.** Choose one: `implement`, `verify`, `review`, or `research`. The cheap tier takes mechanical, well-specified, checkable work (seed data, mechanical UI edits, test runs, verification). The strong tier takes review and diagnosis. Design decisions stay with the user. Done when the brief can name exactly one role.
-3. **Model.** Resolve in this order:
-   1. A model named in the user's prompt wins. Use it without asking about conflicts.
-   2. Otherwise the tier line (`cheap`, `standard` or `strong`) in `~/.agents/models.md`, chosen by the rules in that file. Default to `cheap`.
-   3. When both are missing, stop delegating. Tell the user `~/.agents/models.md` lacks the tier, show the line format (`- cheap: providerInstanceId=… model=… effort=…`), and resume once the user fills it or names a model.
+2. **Role.** Choose one: `implement` for edits, `verify` for existing checks, `review` for independent assessment of a plan or patch, or `research` for a bounded code or external question. Give each delegate one task and stop when it collects the requested evidence. Settle architecture and acceptance criteria before implementation. Use a direct check or tool when it completes a mechanical task by itself.
+3. **Model and provider.**
+   - Follow an explicit model, provider, or effort choice. If that combination is unavailable, report the limitation and use an alternative only if the user allowed it.
+   - Otherwise match the specific work to [model preferences](../../models.md). Check which models and effort settings the current harness can actually dispatch through enabled providers and accounts permitted for this session. A model shown for the main agent is only eligible if it can run as a child.
+   - Match a candidate's model name and version to a documented catalog entry. Resolve its provider and model ID at dispatch time. The same model can be served by multiple providers. Prefer the route the user selected for this session when it carries that model. When multiple routes are permitted, honor stated billing and latency preferences. Availability alone does not authorize an account change or new paid API usage.
+   - Skip an unavailable preference and try another eligible choice. If the preferred models are absent, select an available equivalent appropriate to the task from the permitted catalog and report the substitution. Prefer a low-cost model for exact edits and sufficient reasoning for review. Compare cost and time through acceptance, including fixes and rechecks. Respect the user's cost limit and approval requirements.
+   - Use only effort settings the harness exposes and report the actual model and effort when they are observable. If the harness can only inherit a model, use that route when it meets the task and the user's constraints. If there is no suitable authorized choice, state what the harness can do and what blocks the requested delegation.
 4. **Git behavior.** The user's prompt decides. Default: the delegate makes no commit, merge, push, or branch switch.
-5. **Baseline.** Before dispatch, in the delegate's working directory, record: `git status --porcelain`, `git branch --list`, `git worktree list`, `git tag --list`, `git stash list`, the current commit (`<base>`), and the time. Create an artifact directory outside the repository that is unique to this run (the session scratchpad when the harness provides one, otherwise a new directory under the system temp directory). Done when the baseline and the directory path are saved for the brief and the post-check.
+5. **Baseline.** Before dispatch, in the delegate's working directory, record `git status --porcelain --untracked-files=all`, `git branch --list`, `git worktree list`, `git tag --list`, `git stash list`, the current commit (`<base>`), and the time. Create a unique artifact directory outside the repository. If the task overlaps existing edits, save the starting content of those files there so acceptance can distinguish the task's changes.
 6. **Brief.** Write it with these fields:
-   - Goal.
+   - Goal, allowed scope, and stop condition. Start with a fresh context when the harness supports it. Pass the relevant plan, rules, and necessary file references without forwarding the conversation or unrelated artifacts.
    - Working directory (absolute path; the delegate stays there).
-   - Read first: repo `AGENTS.md` and the docs it points to. For a large task, also the spec the user produced with `/to-spec`; only the user can run it, so ask where it lives. A small task carries its decisions in the brief.
+   - Read first: repo `AGENTS.md`, the applicable references, and the relevant sections of the existing plan or spec. A small task can carry its decisions in the brief. For a planning-to-execution handoff, use a plan that records the goal, acceptance criteria, architecture decisions and reasons, permitted discretion, verification, exact code baseline, and open questions. Validate the plan against current code before dispatch.
    - Role constraints: `verify`, `review`, and `research` make no change inside the repository; `implement` edits only inside the working directory.
    - Git behavior (step 4), and `<base>`.
    - Artifact directory (step 5): everything the delegate saves goes there.
-   - Done when: evidence the delegate chooses to fit the work, of a kind that could have shown failure. Per role:
-     - `implement`: a check that fails before the change and passes after it. The tests exist before dispatch, or the delegate writes them first and shows them failing.
+   - Applicable design constraints and invariants. For state changes, include the agreed states, events, and where transitions are owned.
+   - Done when: evidence appropriate to each outcome. Per role:
+     - `implement`: report where relevant constraints are enforced. For a regression or changed contract, use the failure control in `prove-it` and report the exact assertion and passing result. For a refactor, verify the preserved contract.
      - `verify`: an observation of the current state, with every uncovered outcome marked `NOT-COVERED` and a reason.
      - `review`: each finding carries one confidence level. `confirmed` has a saved reproduction (script or command, output file) made in the artifact directory; `unverified` is read from code and says how to check it; `style` is a judgement call with no proof owed.
      - `research`: each claim cites a URL and the passage.
-   - Report: branch, working directory, and for each command its text, exit code, the path of its captured output file, and a short excerpt; PASS/FAIL/NOT-COVERED per outcome; processes started (with ports); absolute artifact paths.
-7. **Dispatch** through the harness's own mechanism: `delegate_task` in T3 Code (`target` = `{providerInstanceId, model, options: {effort}}` from the tier line; call `orchestrator_capabilities` once per thread first), the Agent tool in Claude Code, the native subagent elsewhere.
+   - Report briefly. Include branch, working directory, PASS/FAIL/NOT-COVERED per outcome, findings with locations, and replay commands or absolute evidence paths. Keep full output and supporting files in the artifact directory. If a process was started, report its port and whether it stopped. Record usage when the harness exposes it and the user is comparing costs.
+7. **Dispatch** through the harness's supported mechanism. In T3 Code call `orchestrator_capabilities` once per thread before the first `delegate_task`. Use the selected provider instance, exact catalog ID, and supported options for that call. In Cursor, Codex, Claude Code, or ChatGPT, use the child-model selection controls actually exposed in the session.
 8. **Post-check** before accepting the report.
    - Record the same baseline again and compare. Every difference goes to the user, except paths the goal names.
-   - `implement` without commit permission leaves changes uncommitted: read them with `git diff HEAD`, not `git diff <base>...HEAD`.
+   - Review the full task diff against the dispatch baseline. Include staged and unstaged changes and read new files explicitly. Compare overlapping edits against the saved starting content.
    - Each artifact path exists and is newer than the dispatch time. Each process the report names has stopped.
-   - Choose the highest-impact claim yourself (not the delegate's first) and reproduce it: rerun its command, or for `review` rerun a `confirmed` reproduction, and compare with the captured output.
+   - For mechanical work, inspect the scoped diff and the targeted check. For material state, concurrency, or data-loss risk, use [review-delegated-change](../review-delegated-change/SKILL.md). When a separate review is authorized, give one fresh reviewer the task diff, applicable rules, and acceptance criteria.
+   - Decide whether to accept the result. For a decisive high-risk claim or conflicting evidence, reproduce the relevant check yourself. A violated design constraint blocks acceptance even when tests pass.
+   - Close narrow review fixes with the relevant diff and targeted check. If a fix required a new decision about behavior or left a material review finding open, send the affected fragment and the decision back for review when authorized.
+   - Update the plan or working record with the code baseline, accepted decisions, checks observed, and open findings. Use that record to resume after a context reset or compaction.
    - State in your own report which outcomes you observed and which you took from the delegate.

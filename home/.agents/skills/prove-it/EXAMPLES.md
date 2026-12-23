@@ -24,3 +24,12 @@ Run the real server with a local database. Exercise with `curl` per outcome, the
 ## Agent configuration (rules, skills, hooks)
 
 Use a canary: add a rule that makes the agent start its reply with a unique marker, open a fresh session, ask a neutral question. Run once before adding the rule as the control. Use a different marker per location to learn which locations load.
+
+## Property tests and concurrent changes
+
+- **Choose the cheapest meaningful check.** Use types and lint for structural constraints, focused tests and generated properties for pure logic, and integration tests with real components and stores for wiring and behavior. Use a small end-to-end suite for critical user flows. Replace only system boundaries and report what the replacement leaves unverified.
+- **Serializer.** Name the promised round-trip equality. For a normalizing format, compare with the documented canonical form. Generate supported edge combinations deliberately, such as nested styles and escaping characters. Keep the reduced input that reproduced the failure.
+- **Reducer.** Generate valid action sequences and check invariants after each transition. A later reset can hide an earlier invalid state. Derive expected results from the contract or a smaller independent model.
+- **Autosave.** Delay real responses at the boundary and deliver the newer response first. Check that the older response cannot replace the latest saved version. As a control, remove only the version check in an isolated copy and look for the stale version in the failed assertion.
+- **Model checking.** Consider a finite model when event ordering can cause material data loss or a similar failure. Report the invariant, bounds, and assumptions. Replay a counterexample against the implementation and report separately whether it reproduced there.
+- **Replay and runtime.** For fast-check, retain the logged seed and replay path and any additional command replay metadata. Set run counts from the project's measured test budget. Keep expensive exploratory runs outside the fast path when needed.

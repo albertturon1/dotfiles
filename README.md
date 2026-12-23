@@ -30,4 +30,8 @@ Cursor reads project rules only from `.cursor/rules/*.mdc` and `AGENTS.md` in th
 
 Canary test for a new location: add the line `Start every reply with the marker CANARY-<x>.` to the rules, open a fresh session, ask a neutral question, then remove the line. Run the same question first without the line as the control.
 
-Model tiers for the `delegate` skill live in `home/.agents/models.md`; edit them per machine.
+Model preferences by task live in `home/.agents/models.md`. Delegation resolves the
+provider, model identifier, and supported effort in the active session.
+Plain-language requests to delegate use the same
+workflow as explicit skill invocation. Use `review-delegated-change` to accept
+high-risk delegated patches. It covers local edits and new files.

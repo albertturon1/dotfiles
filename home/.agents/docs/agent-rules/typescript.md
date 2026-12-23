@@ -231,6 +231,12 @@ external data
 → application
 ```
 
+## Verify runtime contracts
+
+- Test a serializer's round-trip over supported input. For formats that normalize, compare against the documented canonical form.
+- For a reducer or store, generate valid action sequences and check each invariant after every transition where it applies. Use the real store for integration checks and control external effects at their boundaries.
+- Run the project's relevant static checks.
+
 ## Final check
 
 Search changed code for:
