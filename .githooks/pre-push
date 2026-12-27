@@ -23,7 +23,7 @@ while read -r local_ref local_oid remote_ref _remote_oid; do
                 exit 1
             fi
         fi
-        installer_changes="$(git status --porcelain --untracked-files=normal -- install.sh rift-install.sh rift-dev.sh rift-app .gitmodules .githooks/pre-push)"
+        installer_changes="$(git status --porcelain --untracked-files=normal -- install.sh rift-install.sh rift-dev.sh rift-tests rift-app .gitmodules .githooks/pre-push)"
         if [[ -n "$installer_changes" ]]; then
             echo 'Push blocked: commit the current Rift installer and release scripts before publishing dotfiles.' >&2
             exit 1

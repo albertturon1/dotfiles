@@ -1,7 +1,7 @@
 #!/bin/bash
 # Development helper for our Rift fork, the submodule vendor/rift (branch `dotfiles`: ONE commit on top of upstream).
 #
-#   rift-dev.sh build     build the app, update the shared installation, and restart Rift in this session
+#   rift-dev.sh build     build the executables, update the shared installation, and restart Rift in this session
 #   rift-dev.sh test      run the fork's tests
 #   rift-dev.sh update    rebase the fork's commit onto the latest upstream main and run the tests
 #   rift-dev.sh publish   build and upload the binaries as the release `build-<sha>` of the fork (what rift-install.sh
@@ -27,15 +27,21 @@ need_branch() {
 build_into() {
     local out="$1" revision="${2:-}"
     (cd "$FORK_DIR" && RIFT_BUILD_REVISION="$revision" cargo build --locked --release --bin rift --bin rift-cli)
-    cp "$FORK_DIR/target/release/rift" "$out/rift-fork"
+    cp "$FORK_DIR/target/release/rift" "$out/rift"
     cp "$FORK_DIR/target/release/rift-cli" "$out/rift-cli"
-    bash "$DOTFILES_DIR/rift-app/package.sh" "$out" "$out/Rift Fork.app" "$revision"
+    local signer="${RIFT_SIGN_IDENTITY:--}" binary
+    local sign_options=(--timestamp=none)
+    if [[ "$signer" != - ]]; then sign_options=(--options runtime --timestamp); fi
+    for binary in rift rift-cli; do
+        /usr/bin/codesign --force --sign "$signer" --identifier "local.rift-fork.$binary" "${sign_options[@]}" "$out/$binary"
+        /usr/bin/codesign --verify --strict "$out/$binary"
+    done
 }
 
 cmd_build() {
     build_stage="$(mktemp -d)"
     build_into "$build_stage"
-    RIFT_BINARY_DIR="$build_stage" "$DOTFILES_DIR/rift-install.sh" --update-app
+    RIFT_BINARY_DIR="$build_stage" "$DOTFILES_DIR/rift-install.sh" --update
 }
 
 cmd_test() { (cd "$FORK_DIR" && cargo test --lib); }
@@ -80,7 +86,8 @@ publish_build() {
     fi
     build_stage="$(mktemp -d)"
     build_into "$build_stage" "$full"
-    (cd "$build_stage" && tar -czf "$asset" 'Rift Fork.app' && shasum -a 256 "$asset" > "$asset.sha256")
+    printf '%s\n' "$full" > "$build_stage/revision"
+    (cd "$build_stage" && tar -czf "$asset" rift rift-cli revision && shasum -a 256 "$asset" > "$asset.sha256")
     [[ "$(fork rev-parse HEAD)" == "$full" && -z "$(fork status --porcelain)" ]] || {
         echo 'vendor/rift changed during the release build. Run ship again.' >&2
         exit 1
@@ -91,7 +98,7 @@ publish_build() {
         gh release edit "build-$sha" --repo "$repo" --draft=false
     else
         gh release create "build-$sha" "$build_stage/$asset" "$build_stage/$asset.sha256" --repo "$repo" --target "$full" \
-            --title "build-$sha" --notes "Rift Fork.app built on the developer's Mac from $full."
+            --title "build-$sha" --notes "Rift executables built on the developer's Mac from $full."
     fi
     verify_release "$url" "$sha" "$asset"
     published_revision="$full"
