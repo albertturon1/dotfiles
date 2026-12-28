@@ -399,7 +399,7 @@ write_launch_agent_plist() {
 </dict>
 </plist>
 PLIST
-    /usr/bin/plutil -replace ProgramArguments.0 -string "$APP/Contents/MacOS/rift" "$dest" &&
+    /usr/libexec/PlistBuddy -c "Set :ProgramArguments:0 \"$APP/Contents/MacOS/rift\"" "$dest" &&
         /usr/bin/plutil -replace EnvironmentVariables.PATH -string "$BIN_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$dest" &&
         /usr/bin/plutil -replace StandardOutPath -string "$LOG_DIR/rift-fork.out.log" "$dest" &&
         /usr/bin/plutil -replace StandardErrorPath -string "$LOG_DIR/rift-fork.err.log" "$dest" &&

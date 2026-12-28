@@ -356,6 +356,7 @@ run_install() {
     local applications_dir="${APPS_DIR:-$main_apps}"
     local release_pin="${RELEASE_PIN:-$test_dir/missing.pin}"
     local installer="${INSTALLER:-$repo_first/rift-install.sh}"
+    [[ -d "$installer" ]] && installer="$installer/rift-install.sh"
     local releases="${TEST_RELEASES:-$happy_releases}"
     local curl_mode="${CURL_MODE:-}"
     local launch_mode="${LAUNCH_MODE:-}"
