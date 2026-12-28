@@ -44,6 +44,7 @@ ATTACH_ACTIVE=0
 ATTACH_SNAPSHOT_READY=0
 ATTACH_LOADED=0
 ATTACH_DOMAIN=""
+PROVENANCE_RECOVERY=""
 
 validate_applications_dir() {
     if [[ -z "$APPLICATIONS_DIR" || "$APPLICATIONS_DIR" != /* ]]; then
@@ -105,41 +106,115 @@ valid_app_any_rev() {
     verify_app "$app" "$revision"
 }
 
-provenance_matches() {
-    local file="$1" expected_rev="$2" expected_source="$3" expected_pin="$4" expected_digest="$5"
-    local line rev="" source="" pin="" digest="" seen_rev=0 seen_source=0 seen_pin=0 seen_digest=0
+read_provenance() {
+    local file="$1" line
+    local seen_rev=0 seen_source=0 seen_pin=0 seen_digest=0
+    PROV_REVISION=""
+    PROV_SOURCE=""
+    PROV_PIN=""
+    PROV_DIGEST=""
     [[ -f "$file" && ! -L "$file" && -r "$file" ]] || return 1
     while IFS= read -r line || [[ -n "$line" ]]; do
         case "$line" in
             REVISION=*)
                 [[ "$seen_rev" == 0 ]] || return 1
                 seen_rev=1
-                rev="${line#REVISION=}"
+                PROV_REVISION="${line#REVISION=}"
                 ;;
             SOURCE=*)
                 [[ "$seen_source" == 0 ]] || return 1
                 seen_source=1
-                source="${line#SOURCE=}"
+                PROV_SOURCE="${line#SOURCE=}"
                 ;;
             PIN_SHA256=*)
                 [[ "$seen_pin" == 0 ]] || return 1
                 seen_pin=1
-                pin="${line#PIN_SHA256=}"
+                PROV_PIN="${line#PIN_SHA256=}"
                 ;;
             APP_SHA256=*)
                 [[ "$seen_digest" == 0 ]] || return 1
                 seen_digest=1
-                digest="${line#APP_SHA256=}"
+                PROV_DIGEST="${line#APP_SHA256=}"
                 ;;
             *) return 1 ;;
         esac
     done < "$file"
     [[ "$seen_rev" == 1 && "$seen_source" == 1 && "$seen_pin" == 1 && "$seen_digest" == 1 ]] || return 1
-    [[ "$rev" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || return 1
-    [[ "$source" == release || "$source" == local ]] || return 1
-    [[ "$pin" == - || "$pin" =~ ^[0-9a-f]{64}$ ]] || return 1
-    [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
-    [[ "$rev" == "$expected_rev" && "$source" == "$expected_source" && "$pin" == "$expected_pin" && "$digest" == "$expected_digest" ]]
+    [[ "$PROV_REVISION" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || return 1
+    [[ "$PROV_SOURCE" == release || "$PROV_SOURCE" == local ]] || return 1
+    [[ "$PROV_PIN" == - || "$PROV_PIN" =~ ^[0-9a-f]{64}$ ]] || return 1
+    [[ "$PROV_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+}
+
+provenance_matches() {
+    local file="$1" expected_rev="$2" expected_source="$3" expected_pin="$4" expected_digest="$5"
+    read_provenance "$file" || return 1
+    [[ "$PROV_REVISION" == "$expected_rev" && "$PROV_SOURCE" == "$expected_source" && "$PROV_PIN" == "$expected_pin" && "$PROV_DIGEST" == "$expected_digest" ]]
+}
+
+provenance_digest() {
+    read_provenance "$1" || return 1
+    printf '%s\n' "$PROV_DIGEST"
+}
+
+reconcile_provenance_file() {
+    local dest="$1" app="$2" candidate digest actual
+    shift 2
+    if [[ ! -d "$app" || -L "$app" ]]; then
+        if [[ -e "$dest" || -L "$dest" ]]; then
+            in_shared /bin/rm -f -- "$dest" 2>/dev/null || return 1
+        fi
+        return 0
+    fi
+    actual="$(app_digest "$app")" || return 1
+    for candidate in "$@"; do
+        [[ -f "$candidate" && ! -L "$candidate" ]] || continue
+        digest="$(provenance_digest "$candidate")" || continue
+        [[ "$digest" == "$actual" ]] || continue
+        if [[ -f "$dest" && ! -L "$dest" ]] && /usr/bin/cmp -s "$candidate" "$dest"; then
+            return 0
+        fi
+        write_shared_file_atomic "$candidate" "$dest" || return 1
+        return 0
+    done
+    if read_provenance "$dest" && [[ "$PROV_DIGEST" == "$actual" ]]; then
+        return 0
+    fi
+    if [[ -e "$dest" || -L "$dest" ]]; then
+        in_shared /bin/rm -f -- "$dest" 2>/dev/null || return 1
+    fi
+    return 0
+}
+
+reconcile_provenance_state() {
+    local mode="$1" rc=0
+    [[ -n "${tmp:-}" && -d "$tmp" ]] || return 0
+    case "$mode" in
+        install)
+            reconcile_provenance_file "$PROVENANCE" "$APP" \
+                "$tmp/provenance.new" "$tmp/old.provenance" "$tmp/old.backup.provenance" || rc=1
+            reconcile_provenance_file "$BACKUP_PROVENANCE" "$BACKUP" \
+                "$tmp/old.provenance" "$tmp/old.backup.provenance" "$tmp/provenance.new" || rc=1
+            if [[ -n "${stage_root:-}" && -d "$stage_root/Rift Fork.app" ]]; then
+                reconcile_provenance_file "$stage_root/Rift Fork.app.release" "$stage_root/Rift Fork.app" \
+                    "$tmp/provenance.new" "$tmp/old.provenance" "$tmp/old.backup.provenance" || rc=1
+            fi
+            ;;
+        rollback|rollback-restored)
+            if [[ "$mode" == rollback ]]; then
+                reconcile_provenance_file "$PROVENANCE" "$APP" \
+                    "$tmp/rb.backup.prov" "$tmp/rb.app.prov" || rc=1
+                reconcile_provenance_file "$BACKUP_PROVENANCE" "$BACKUP" \
+                    "$tmp/rb.app.prov" "$tmp/rb.backup.prov" || rc=1
+            else
+                reconcile_provenance_file "$PROVENANCE" "$APP" \
+                    "$tmp/rb.app.prov" "$tmp/rb.backup.prov" || rc=1
+                reconcile_provenance_file "$BACKUP_PROVENANCE" "$BACKUP" \
+                    "$tmp/rb.backup.prov" "$tmp/rb.app.prov" || rc=1
+            fi
+            ;;
+    esac
+    return "$rc"
 }
 
 installed_matches() {
@@ -370,18 +445,10 @@ snapshot_shared_file() {
 }
 
 preserve_install_failure() {
-    local message="$1" new_prov="$2" old_prov="$3" recovery_ok=1
+    local message="$1"
     echo "$message" >&2
-    if [[ "$old_prov" == 1 && -n "${stage_root:-}" ]]; then
-        if ! write_shared_file_atomic "$tmp/old.provenance" "$stage_root/Rift Fork.app.release"; then
-            recovery_ok=0
-            echo 'rift-install: could not write provenance beside the preserved app' >&2
-        fi
-    fi
-    if [[ "$recovery_ok" == 1 ]]; then
-        if ! write_shared_file_atomic "$new_prov" "$PROVENANCE"; then
-            echo 'rift-install: could not record the installed app provenance' >&2
-        fi
+    if ! reconcile_provenance_state install; then
+        echo 'rift-install: could not reconcile recovery provenance' >&2
     fi
     echo "rift-install: the previous app is preserved at $stage_root/Rift Fork.app" >&2
     stage_old=1
@@ -389,7 +456,7 @@ preserve_install_failure() {
 
 install_candidate() {
     local source="$1" revision="$2" kind="$3" pin="$4"
-    local staged old_valid=0 old_prov=0 helper new_digest new_prov="$tmp/provenance.new"
+    local staged old_valid=0 old_prov=0 had_marker=0 helper new_digest new_prov="$tmp/provenance.new"
     ensure_applications_dir || return 1
     stage_root="$(in_shared /usr/bin/mktemp -d "$APPLICATIONS_DIR/.rift-staging.XXXXXX")" || {
         stage_root=""
@@ -445,13 +512,19 @@ install_candidate() {
 
     if valid_app_any_rev "$APP"; then
         old_valid=1
-        snapshot_shared_file "$PROVENANCE" "$tmp/old.provenance" || {
-            dispose_stage
-            return 1
-        }
-        old_prov="$SNAPSHOT_PRESENT"
     fi
+    snapshot_shared_file "$PROVENANCE" "$tmp/old.provenance" || {
+        dispose_stage
+        return 1
+    }
+    old_prov="$SNAPSHOT_PRESENT"
+    snapshot_shared_file "$BACKUP_PROVENANCE" "$tmp/old.backup.provenance" || {
+        dispose_stage
+        return 1
+    }
+    PROVENANCE_RECOVERY="install"
 
+    if [[ -e "$RESTART_MARKER" || -L "$RESTART_MARKER" ]]; then had_marker=1; fi
     if ! write_restart_marker; then
         echo 'rift-install: could not mark the Rift agent for restart' >&2
         dispose_stage
@@ -459,6 +532,7 @@ install_candidate() {
     fi
     if ! in_shared "$staged/Contents/MacOS/rift-swap" "$staged" "$APP"; then
         echo 'rift-install: could not atomically exchange the staged Rift Fork.app with the installed app' >&2
+        restore_restart_marker_state "$had_marker"
         dispose_stage
         return 1
     fi
@@ -468,12 +542,12 @@ install_candidate() {
     if [[ "$old_valid" == 1 ]]; then
         if [[ -e "$BACKUP" || -L "$BACKUP" ]]; then
             if ! in_shared "$helper" "$staged" "$BACKUP"; then
-                preserve_install_failure 'rift-install: could not exchange the installed app with the backup' "$new_prov" "$old_prov"
+                preserve_install_failure 'rift-install: could not exchange the installed app with the backup'
                 return 1
             fi
         else
             if ! in_shared /bin/mv -- "$staged" "$BACKUP"; then
-                preserve_install_failure 'rift-install: could not move the installed app to backup' "$new_prov" "$old_prov"
+                preserve_install_failure 'rift-install: could not move the installed app to backup'
                 return 1
             fi
         fi
@@ -496,6 +570,7 @@ install_candidate() {
             dispose_stage
             return 1
         fi
+        PROVENANCE_RECOVERY=""
         dispose_stage
         APP_UPDATED=1
         echo "Rift Fork.app installed at $APP"
@@ -504,12 +579,12 @@ install_candidate() {
 
     if [[ -e "$LEGACY" || -L "$LEGACY" ]]; then
         if ! in_shared "$helper" "$staged" "$LEGACY"; then
-            preserve_install_failure 'rift-install: could not exchange the invalid app with the legacy recovery copy' "$new_prov" 0
+            preserve_install_failure 'rift-install: could not exchange the invalid app with the legacy recovery copy'
             return 1
         fi
     else
         if ! in_shared /bin/mv -- "$staged" "$LEGACY"; then
-            preserve_install_failure 'rift-install: could not move the invalid app to legacy recovery' "$new_prov" 0
+            preserve_install_failure 'rift-install: could not move the invalid app to legacy recovery'
             return 1
         fi
     fi
@@ -518,6 +593,7 @@ install_candidate() {
         dispose_stage
         return 1
     fi
+    PROVENANCE_RECOVERY=""
     dispose_stage
     APP_UPDATED=1
     echo "Rift Fork.app installed at $APP"
@@ -566,7 +642,7 @@ write_launch_agent_plist() {
 </plist>
 PLIST
     local args_json
-    args_json="$(/usr/bin/perl -MJSON::PP -e 'print encode_json([$ARGV[0]])' "$APP/Contents/MacOS/rift")" || return 1
+    args_json="$(/usr/bin/perl -MEncode=decode -MJSON::PP -e 'print encode_json([decode("UTF-8", $ARGV[0], Encode::FB_CROAK)])' "$APP/Contents/MacOS/rift")" || return 1
     /usr/bin/plutil -replace ProgramArguments -json "$args_json" "$dest" &&
         /usr/bin/plutil -replace EnvironmentVariables.PATH -string "$BIN_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$dest" &&
         /usr/bin/plutil -replace StandardOutPath -string "$LOG_DIR/rift-fork.out.log" "$dest" &&
@@ -719,30 +795,42 @@ reattach_previous_agent() {
     return 1
 }
 
-attach_fail() {
-    local domain="$1" loaded="$2" message="$3"
-    echo "$message" >&2
+recover_attach_state() {
+    local domain="$1" loaded="$2" service rc=0
+    service="$domain/git.acsandmann.rift"
     if ! restore_attach_snapshots; then
         echo 'rift-install: could not restore all previous Rift account files' >&2
+        rc=1
     fi
-    if [[ "$loaded" == 1 ]] && ! launchctl print "gui/$(id -u)/git.acsandmann.rift" >/dev/null 2>&1; then
-        reattach_previous_agent "$domain" || true
+    if [[ "$loaded" == 1 ]]; then
+        if launchctl print "$service" >/dev/null 2>&1; then
+            launchctl bootout "$service" >/dev/null 2>&1 || true
+        fi
+        if ! reattach_previous_agent "$domain"; then
+            rc=1
+        fi
+    elif launchctl print "$service" >/dev/null 2>&1; then
+        if ! launchctl bootout "$service" >/dev/null 2>&1; then
+            echo 'rift-install: could not unload the replacement Rift agent' >&2
+            rc=1
+        fi
     fi
     ATTACH_ACTIVE=0
     ATTACH_SNAPSHOT_READY=0
+    return "$rc"
+}
+
+attach_fail() {
+    local domain="$1" loaded="$2" message="$3"
+    echo "$message" >&2
+    recover_attach_state "$domain" "$loaded" || true
     return 0
 }
 
 recover_attach_on_exit() {
     [[ "${ATTACH_ACTIVE:-0}" == 1 && "${ATTACH_SNAPSHOT_READY:-0}" == 1 ]] || return 0
     echo 'rift-install: interrupted while attaching; restoring the previous Rift account files' >&2
-    restore_attach_snapshots || echo 'rift-install: could not restore all previous Rift account files' >&2
-    if [[ "${ATTACH_LOADED:-0}" == 1 ]] &&
-        ! launchctl print "${ATTACH_DOMAIN:-gui/$(id -u)}/git.acsandmann.rift" >/dev/null 2>&1; then
-        reattach_previous_agent "${ATTACH_DOMAIN:-gui/$(id -u)}" || true
-    fi
-    ATTACH_ACTIVE=0
-    ATTACH_SNAPSHOT_READY=0
+    recover_attach_state "${ATTACH_DOMAIN:-gui/$(id -u)}" "${ATTACH_LOADED:-0}" || true
 }
 
 stop_unmanaged_rift() {
@@ -772,6 +860,13 @@ write_restart_marker() {
 remove_restart_marker() {
     if [[ -e "$RESTART_MARKER" || -L "$RESTART_MARKER" ]]; then
         rm -f -- "$RESTART_MARKER" || return 1
+    fi
+}
+
+restore_restart_marker_state() {
+    local existed="$1"
+    if [[ "$existed" == 0 ]] && ! remove_restart_marker; then
+        echo 'rift-install: could not restore the restart marker state' >&2
     fi
 }
 
@@ -873,6 +968,27 @@ attach_current() {
     fi
 }
 
+active_app_matches_candidate() {
+    local source="$1" installed_digest candidate_digest
+    verify_app "$APP" "$EXPECTED_REVISION" >/dev/null 2>&1 || return 1
+    [[ -d "$source" && ! -L "$source" ]] || return 1
+    installed_digest="$(app_digest "$APP")" || return 1
+    candidate_digest="$(app_digest "$source")" || return 1
+    [[ "$installed_digest" == "$candidate_digest" ]]
+}
+
+repair_installed_provenance() {
+    local revision="$1" kind="$2" pin="$3" digest new_prov="$tmp/provenance.repair"
+    digest="$(app_digest "$APP")" || return 1
+    if ! printf 'REVISION=%s\nSOURCE=%s\nPIN_SHA256=%s\nAPP_SHA256=%s\n' \
+        "$revision" "$kind" "$pin" "$digest" > "$new_prov" ||
+        ! write_shared_file_atomic "$new_prov" "$PROVENANCE"; then
+        echo 'rift-install: could not record the installed app provenance' >&2
+        return 1
+    fi
+    echo "Rift Fork.app provenance repaired at $APP"
+}
+
 run_install() {
     APP_UPDATED=0
     CANDIDATE_SOURCE=""
@@ -920,7 +1036,13 @@ run_install() {
         elif [[ "$kind" == local && -z "$CANDIDATE_SOURCE" ]]; then
             CANDIDATE_SOURCE="$APP_SOURCE"
         fi
-        if ! install_candidate "$CANDIDATE_SOURCE" "$EXPECTED_REVISION" "$kind" "$pin"; then
+        if [[ "$FORCE_INSTALL" != 1 ]] && active_app_matches_candidate "$CANDIDATE_SOURCE"; then
+            if ! repair_installed_provenance "$EXPECTED_REVISION" "$kind" "$pin"; then
+                release_lock
+                return 1
+            fi
+            APP_UPDATED=0
+        elif ! install_candidate "$CANDIDATE_SOURCE" "$EXPECTED_REVISION" "$kind" "$pin"; then
             release_lock
             return 1
         fi
@@ -931,31 +1053,27 @@ run_install() {
 }
 
 rollback_failed() {
-    local helper="$1" had_app="$2" app_prov="$3" backup_prov="$4" message="$5"
+    local helper="$1" had_app="$2" message="$3" mode="rollback-restored"
     echo "$message" >&2
-    if [[ "$app_prov" == 1 ]]; then
-        write_shared_file_atomic "$tmp/rb.app.prov" "$PROVENANCE" || echo 'rift-install: could not restore the previous app provenance' >&2
-    else
-        in_shared /bin/rm -f -- "$PROVENANCE" || echo 'rift-install: could not restore the previous app provenance' >&2
-    fi
-    if [[ "$backup_prov" == 1 ]]; then
-        write_shared_file_atomic "$tmp/rb.backup.prov" "$BACKUP_PROVENANCE" || echo 'rift-install: could not restore the previous backup provenance' >&2
-    else
-        in_shared /bin/rm -f -- "$BACKUP_PROVENANCE" || echo 'rift-install: could not restore the previous backup provenance' >&2
-    fi
     if [[ "$had_app" == 1 ]]; then
         if ! in_shared "$helper" "$APP" "$BACKUP"; then
             echo 'rift-install: could not restore the app paths after a provenance failure' >&2
+            mode="rollback"
         fi
     else
         if ! in_shared /bin/mv -- "$APP" "$BACKUP"; then
             echo 'rift-install: could not restore the backup path after a provenance failure' >&2
+            mode="rollback"
         fi
+    fi
+    PROVENANCE_RECOVERY="$mode"
+    if ! reconcile_provenance_state "$mode"; then
+        echo 'rift-install: could not reconcile the previous provenance after a rollback failure' >&2
     fi
 }
 
 run_rollback() {
-    local had_app=0 app_prov=0 backup_prov=0 helper rc=0
+    local had_app=0 app_prov=0 backup_prov=0 had_marker=0 helper rc=0
     if [[ ! -d "$BACKUP" || -L "$BACKUP" ]]; then
         echo "rift-install: no previous Rift Fork.app backup to roll back to" >&2
         return 1
@@ -987,6 +1105,8 @@ run_rollback() {
         return 1
     }
     backup_prov="$SNAPSHOT_PRESENT"
+    PROVENANCE_RECOVERY="rollback"
+    if [[ -e "$RESTART_MARKER" || -L "$RESTART_MARKER" ]]; then had_marker=1; fi
     if ! write_restart_marker; then
         release_lock
         echo 'rift-install: could not mark the Rift agent for restart' >&2
@@ -994,12 +1114,14 @@ run_rollback() {
     fi
     if [[ "$had_app" == 1 ]]; then
         if ! in_shared "$BACKUP/Contents/MacOS/rift-swap" "$APP" "$BACKUP"; then
+            restore_restart_marker_state "$had_marker"
             release_lock
             echo 'rift-install: could not atomically exchange the installed app with the backup' >&2
             return 1
         fi
     else
         if ! in_shared /bin/mv -- "$BACKUP" "$APP"; then
+            restore_restart_marker_state "$had_marker"
             release_lock
             echo 'rift-install: could not move the backup app into place' >&2
             return 1
@@ -1008,30 +1130,31 @@ run_rollback() {
     helper="$APP/Contents/MacOS/rift-swap"
     if [[ "$backup_prov" == 1 ]]; then
         if ! write_shared_file_atomic "$tmp/rb.backup.prov" "$PROVENANCE"; then
-            rollback_failed "$helper" "$had_app" "$app_prov" "$backup_prov" 'rift-install: could not record the restored app provenance'
+            rollback_failed "$helper" "$had_app" 'rift-install: could not record the restored app provenance'
             release_lock
             return 1
         fi
     else
         if ! in_shared /bin/rm -f -- "$PROVENANCE"; then
-            rollback_failed "$helper" "$had_app" "$app_prov" "$backup_prov" 'rift-install: could not clear the restored app provenance'
+            rollback_failed "$helper" "$had_app" 'rift-install: could not clear the restored app provenance'
             release_lock
             return 1
         fi
     fi
     if [[ "$app_prov" == 1 ]]; then
         if ! write_shared_file_atomic "$tmp/rb.app.prov" "$BACKUP_PROVENANCE"; then
-            rollback_failed "$helper" "$had_app" "$app_prov" "$backup_prov" 'rift-install: could not record the replaced app provenance'
+            rollback_failed "$helper" "$had_app" 'rift-install: could not record the replaced app provenance'
             release_lock
             return 1
         fi
     else
         if ! in_shared /bin/rm -f -- "$BACKUP_PROVENANCE"; then
-            rollback_failed "$helper" "$had_app" "$app_prov" "$backup_prov" 'rift-install: could not clear the replaced app provenance'
+            rollback_failed "$helper" "$had_app" 'rift-install: could not clear the replaced app provenance'
             release_lock
             return 1
         fi
     fi
+    PROVENANCE_RECOVERY=""
     if ! valid_app_any_rev "$APP"; then
         release_lock
         echo "rift-install: the restored app at $APP failed verification" >&2
@@ -1086,13 +1209,13 @@ cleanup() {
     local rc=$?
     trap - EXIT INT TERM
     recover_attach_on_exit || true
+    if [[ -n "${PROVENANCE_RECOVERY:-}" ]]; then
+        if ! reconcile_provenance_state "$PROVENANCE_RECOVERY"; then
+            echo 'rift-install: could not reconcile recovered provenance' >&2
+        fi
+    fi
     if [[ -n "${stage_root:-}" ]]; then
         if [[ "${stage_old:-0}" == 1 ]]; then
-            if [[ -d "$stage_root/Rift Fork.app" && -f "$tmp/old.provenance" &&
-                ! -e "$stage_root/Rift Fork.app.release" ]]; then
-                in_shared /usr/bin/install -m 644 "$tmp/old.provenance" \
-                    "$stage_root/Rift Fork.app.release" 2>/dev/null || true
-            fi
             echo "rift-install: the previous app and staged files are preserved at $stage_root" >&2
         elif [[ -d "$APPLICATIONS_DIR" ]]; then
             in_shared /bin/rm -rf -- "$stage_root" 2>/dev/null || true

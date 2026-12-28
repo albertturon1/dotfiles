@@ -106,6 +106,11 @@ case "${1:-}" in
     *)
         ;;
 esac
+signal_after="${RIFT_TEST_LAUNCH_SIGNAL:-}"
+if [[ -n "$signal_after" && "${1:-}" == "$signal_after" && ! -e "$home/.rift-launchctl.signaled" ]]; then
+    : > "$home/.rift-launchctl.signaled"
+    kill -TERM "$PPID"
+fi
 SCRIPT
 
 cat > "$test_dir/commands/curl" <<'SCRIPT'
@@ -310,9 +315,10 @@ C
 }
 
 make_interrupting_swap_fixture() {
-    local name="$1" source="$2"
+    local name="$1" source="$2" only_second="${3:-0}"
     local fixture="$test_dir/fixtures/$name"
     local app="$fixture/Rift Fork.app"
+    local -a flags
     rm -rf "$fixture"
     mkdir -p "$fixture"
     cp -R "$source/Rift Fork.app" "$app"
@@ -331,11 +337,17 @@ int main(int argc, char **argv) {
         fprintf(stderr, "rift-swap: %s\n", strerror(errno));
         return 1;
     }
+#ifdef ONLY_SECOND
+    if (strstr(argv[2], ".Rift Fork.app.previous") != NULL) kill(getppid(), SIGTERM);
+#else
     kill(getppid(), SIGTERM);
+#endif
     return 0;
 }
 C
-    /usr/bin/clang -O2 -Wall -Wextra -arch arm64 \
+    flags=(-O2 -Wall -Wextra -arch arm64)
+    if [[ "$only_second" == 1 ]]; then flags+=(-DONLY_SECOND); fi
+    /usr/bin/clang "${flags[@]}" \
         -o "$app/Contents/MacOS/rift-swap" "$fixture/interrupting-swap.c"
     /usr/bin/codesign --force --sign - --identifier local.rift-fork.swap \
         "$app/Contents/MacOS/rift-swap" >/dev/null 2>&1
@@ -381,6 +393,8 @@ failing_swap="$test_dir/fixtures/failing_swap"
 
 make_interrupting_swap_fixture interrupt_swap "$third"
 interrupt_swap="$test_dir/fixtures/interrupt_swap"
+make_interrupting_swap_fixture second_interrupt_swap "$third" 1
+second_interrupt_swap="$test_dir/fixtures/second_interrupt_swap"
 
 make_broken_copy mutated "$first"
 printf 'x' >> "$test_dir/fixtures/mutated/Rift Fork.app/Contents/MacOS/rift"
@@ -513,6 +527,7 @@ run_install() {
     local curl_mode="${CURL_MODE:-}"
     local launch_mode="${LAUNCH_MODE:-}"
     local launch_legacy_program="${LAUNCH_LEGACY_PROGRAM:-}"
+    local launch_signal="${LAUNCH_SIGNAL:-}"
     local force_install="${FORCE_INSTALL:-}"
     local dry_run="${DRY_RUN:-}"
     local -a env_args
@@ -539,6 +554,7 @@ run_install() {
     [[ -z "$curl_mode" ]] || env_args+=("RIFT_TEST_CURL_MODE=$curl_mode")
     [[ -z "$launch_mode" ]] || env_args+=("RIFT_TEST_LAUNCH_MODE=$launch_mode")
     [[ -z "$launch_legacy_program" ]] || env_args+=("RIFT_TEST_LEGACY_PROGRAM=$launch_legacy_program")
+    [[ -z "$launch_signal" ]] || env_args+=("RIFT_TEST_LAUNCH_SIGNAL=$launch_signal")
     [[ -z "$force_install" ]] || env_args+=("RIFT_FORCE_INSTALL=$force_install")
     [[ -z "$dry_run" ]] || env_args+=("RIFT_INSTALL_DRY_RUN=$dry_run")
 
@@ -546,7 +562,7 @@ run_install() {
         unset RIFT_APP_REQUIREMENT RIFT_DAEMON_REQUIREMENT RIFT_CLI_REQUIREMENT \
             RIFT_SWAP_REQUIREMENT RIFT_APP_SOURCE RIFT_SOURCE_REVISION \
             RIFT_FORCE_INSTALL RIFT_INSTALL_DRY_RUN RIFT_TEST_CURL_MODE \
-            RIFT_TEST_LAUNCH_MODE RIFT_TEST_LEGACY_PROGRAM
+            RIFT_TEST_LAUNCH_MODE RIFT_TEST_LEGACY_PROGRAM RIFT_TEST_LAUNCH_SIGNAL
         cd "$test_dir"
         exec env "${env_args[@]}" "$installer" "$@"
     )
@@ -630,7 +646,7 @@ check_provenance() {
         fail "$description: missing provenance file $path"
     fi
     case "$(basename "$path")" in
-        .Rift\ Fork.app.release) app_path="$(dirname "$path")/Rift Fork.app" ;;
+        .Rift\ Fork.app.release|Rift\ Fork.app.release) app_path="$(dirname "$path")/Rift Fork.app" ;;
         .Rift\ Fork.app.previous.release) app_path="$(dirname "$path")/.Rift Fork.app.previous" ;;
     esac
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -1495,9 +1511,15 @@ check 'interrupted exchange leaves a pending restart marker' \
     test -f "$(account_restart_marker interrupt-user)"
 rm -rf -- "$interrupt_stage"
 
-# A stale provenance sidecar cannot authorize a different same-revision payload.
+# A stale provenance sidecar cannot authorize a different same-revision payload,
+# and retrying the already active payload repairs provenance without rotating the distinct backup.
 immutable_apps="$test_dir/immutable-apps"
 mkdir -p "$immutable_apps"
+immutable_a_digest="$(app_content_digest "$first_alt/Rift Fork.app")"
+immutable_b_digest="$(app_content_digest "$first/Rift Fork.app")"
+if [[ "$immutable_a_digest" == "$immutable_b_digest" ]]; then
+    fail 'same-revision fixture content digests are identical'
+fi
 REQ_FIXTURE="$first:$first_alt" APPS_DIR="$immutable_apps" INSTALLER="$repo_first" \
     RELEASE_PIN="$pin_first_alt" TEST_RELEASES="$alt_releases" \
     run_install immutable-user --update || fail 'immutable sidecar setup failed'
@@ -1514,6 +1536,29 @@ check 'failed provenance update leaves the new payload at the fixed path' \
     test "$(tree_digest "$immutable_apps/Rift Fork.app")" = "$first_tree"
 check 'failed provenance update leaves the stale sidecar revision' \
     grep -Fxq "REVISION=$first_revision" "$immutable_apps/.Rift Fork.app.release"
+check 'failed provenance update leaves the stale sidecar old pin' \
+    grep -Fxq "PIN_SHA256=$first_alt_sha" "$immutable_apps/.Rift Fork.app.release"
+check 'failed provenance update leaves the stale sidecar old payload digest' \
+    grep -Fxq "APP_SHA256=$immutable_a_digest" "$immutable_apps/.Rift Fork.app.release"
+check 'failed provenance update keeps the previous payload as distinct backup' \
+    test "$(tree_digest "$immutable_apps/.Rift Fork.app.previous")" = "$first_alt_tree"
+check_provenance 'failed provenance update writes matching backup provenance' \
+    "$immutable_apps/.Rift Fork.app.previous.release" "$first_revision" release "$first_alt_sha"
+immutable_backup_tree="$(tree_digest "$immutable_apps/.Rift Fork.app.previous")"
+cp "$immutable_apps/.Rift Fork.app.previous.release" "$test_dir/immutable-backup-provenance.before"
+
+immutable_curl_before_old="$(log_line_count "$(account_curl_log immutable-user)")"
+if REQ_FIXTURE="$first:$first_alt" APPS_DIR="$immutable_apps" INSTALLER="$repo_first" \
+    RELEASE_PIN="$pin_first_alt" TEST_RELEASES="$alt_releases" CURL_MODE=offline \
+    run_install immutable-user --update > "$test_dir/immutable-old-offline.log" 2>&1; then
+    fail 'stale sidecar authorized the old pin for a different payload offline'
+fi
+pass 'stale sidecar does not authorize an old pin for a different payload offline'
+check 'old-pin offline retry attempts a download' \
+    test "$(log_line_count "$(account_curl_log immutable-user)")" -gt "$immutable_curl_before_old"
+check 'old-pin offline retry leaves the active payload unchanged' \
+    test "$(tree_digest "$immutable_apps/Rift Fork.app")" = "$first_tree"
+
 immutable_curl_before="$(log_line_count "$(account_curl_log immutable-user)")"
 if REQ_FIXTURE="$first:$first_alt" APPS_DIR="$immutable_apps" INSTALLER="$repo_first" \
     RELEASE_PIN="$pin_first" TEST_RELEASES="$happy_releases" CURL_MODE=offline \
@@ -1521,13 +1566,31 @@ if REQ_FIXTURE="$first:$first_alt" APPS_DIR="$immutable_apps" INSTALLER="$repo_f
     fail 'stale sidecar authorized a different payload offline'
 fi
 pass 'stale sidecar does not authorize a different payload offline'
+check 'new-pin offline retry attempts a download' \
+    test "$(log_line_count "$(account_curl_log immutable-user)")" -gt "$immutable_curl_before"
+
+immutable_curl_before="$(log_line_count "$(account_curl_log immutable-user)")"
 REQ_FIXTURE="$first:$first_alt" APPS_DIR="$immutable_apps" INSTALLER="$repo_first" \
     RELEASE_PIN="$pin_first" TEST_RELEASES="$happy_releases" \
     run_install immutable-user --update || fail 'stale sidecar repair update failed'
 check 'stale sidecar repair downloads the pinned payload' \
     test "$(log_line_count "$(account_curl_log immutable-user)")" -gt "$immutable_curl_before"
-check_provenance 'stale sidecar repair rewrites matching provenance' \
+check_provenance 'stale sidecar repair rewrites matching app provenance' \
     "$immutable_apps/.Rift Fork.app.release" "$first_revision" release "$first_sha"
+check 'stale sidecar repair keeps the repaired app payload' \
+    test "$(tree_digest "$immutable_apps/Rift Fork.app")" = "$first_tree"
+check 'stale sidecar repair preserves the distinct backup payload' \
+    test "$(tree_digest "$immutable_apps/.Rift Fork.app.previous")" = "$immutable_backup_tree"
+check 'stale sidecar repair leaves app and backup content distinct' \
+    test "$(app_content_digest "$immutable_apps/Rift Fork.app")" != "$(app_content_digest "$immutable_apps/.Rift Fork.app.previous")"
+check_provenance 'stale sidecar repair keeps distinct backup provenance' \
+    "$immutable_apps/.Rift Fork.app.previous.release" "$first_revision" release "$first_alt_sha"
+check 'stale sidecar repair preserves backup provenance bytes' \
+    cmp -s "$test_dir/immutable-backup-provenance.before" "$immutable_apps/.Rift Fork.app.previous.release"
+check 'stale sidecar repair leaves a valid signed backup' \
+    /usr/bin/codesign --verify --deep --strict "$immutable_apps/.Rift Fork.app.previous"
+check 'stale sidecar repair leaves a valid signed app' \
+    /usr/bin/codesign --verify --deep --strict "$immutable_apps/Rift Fork.app"
 
 # A failed backup rotation records a pending restart, so a same-pin retry restarts the daemon.
 rotation_apps="$test_dir/rotation-apps"
@@ -1648,3 +1711,250 @@ check_agent_attached 'second concurrent account is attached' concurrent-two "$co
 check_no_sudo 'first concurrent install' concurrent-one
 check_no_sudo 'second concurrent install' concurrent-two
 assert_no_leftovers "$concurrent_apps" 'concurrent install'
+
+# TERM after replacement bootstrap restores the previous account files and loaded service.
+signal_apps="$test_dir/signal-apps"
+mkdir -p "$signal_apps"
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$signal_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install signal-seed --update || fail 'signal test seed failed'
+signal_update_home="$(account_home signal-update)"
+signal_update_agent="$(account_agent signal-update)"
+mkdir -p "$signal_update_home/Library/LaunchAgents" "$signal_update_home/.local/bin"
+cat > "$signal_update_agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>Label</key><string>git.acsandmann.rift</string>
+    <key>ProgramArguments</key><array><string>$legacy_program</string></array>
+    <key>RunAtLoad</key><true/>
+</dict></plist>
+PLIST
+signal_update_agent_snapshot="$test_dir/signal-update-agent.snapshot"
+cp "$signal_update_agent" "$signal_update_agent_snapshot"
+signal_update_wrapper="$signal_update_home/.local/bin/rift"
+cp "$legacy_program" "$signal_update_wrapper"
+signal_update_wrapper_snapshot="$test_dir/signal-update-wrapper.snapshot"
+cp -p "$signal_update_wrapper" "$signal_update_wrapper_snapshot"
+ln -s "$legacy_program" "$signal_update_home/.local/bin/rift-cli"
+: > "$signal_update_home/.rift-agent-loaded"
+cp "$signal_update_agent_snapshot" "$signal_update_home/.rift-agent-loaded-plist"
+signal_update_rc=0
+APP_SOURCE="$second/Rift Fork.app" SOURCE_REV="$second_revision" \
+    REQ_FIXTURE="$first:$second" APPS_DIR="$signal_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline LAUNCH_SIGNAL=bootstrap \
+    run_install signal-update --update > "$test_dir/signal-update.log" 2>&1 || signal_update_rc=$?
+if [[ "$signal_update_rc" != 143 ]]; then
+    cat "$test_dir/signal-update.log" >&2
+    fail "TERM after replacement bootstrap returned $signal_update_rc instead of 143"
+fi
+pass 'TERM after replacement bootstrap during update exits with TERM status'
+check 'TERM after replacement bootstrap keeps the updated shared app' \
+    test "$(app_revision "$signal_apps/Rift Fork.app")" = "$second_revision"
+check 'TERM after replacement bootstrap restores the previous LaunchAgent plist' \
+    cmp -s "$signal_update_agent_snapshot" "$signal_update_agent"
+check 'TERM after replacement bootstrap restores the previous wrapper' \
+    cmp -s "$signal_update_wrapper_snapshot" "$signal_update_wrapper"
+check 'TERM after replacement bootstrap restores the previous CLI link' \
+    test "$(readlink "$signal_update_home/.local/bin/rift-cli")" = "$legacy_program"
+check 'TERM after replacement bootstrap loads the previous service definition' \
+    test -f "$signal_update_home/.rift-agent-loaded"
+check 'TERM after replacement bootstrap loads the previous plist content' \
+    cmp -s "$signal_update_agent_snapshot" "$signal_update_home/.rift-agent-loaded-plist"
+check 'TERM after replacement bootstrap starts the previous service' \
+    test "$(tail -n 1 "$(account_started_log signal-update)")" = 'legacy-rift 0.0.1'
+check 'TERM after replacement bootstrap releases the install lock' \
+    lock_is_free "$signal_apps/.Rift Fork.app.lock"
+
+signal_fresh_home="$(account_home signal-fresh)"
+signal_fresh_rc=0
+REQ_FIXTURE="$first:$second" APPS_DIR="$signal_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline LAUNCH_SIGNAL=bootstrap \
+    run_install signal-fresh --attach > "$test_dir/signal-fresh.log" 2>&1 || signal_fresh_rc=$?
+if [[ "$signal_fresh_rc" != 143 ]]; then
+    cat "$test_dir/signal-fresh.log" >&2
+    fail "TERM after fresh replacement bootstrap returned $signal_fresh_rc instead of 143"
+fi
+pass 'TERM after fresh replacement bootstrap exits with TERM status'
+check 'TERM after fresh replacement bootstrap leaves no LaunchAgent plist' \
+    test ! -e "$(account_agent signal-fresh)" -a ! -L "$(account_agent signal-fresh)"
+check 'TERM after fresh replacement bootstrap leaves no wrapper' \
+    test ! -e "$signal_fresh_home/.local/bin/rift" -a ! -L "$signal_fresh_home/.local/bin/rift"
+check 'TERM after fresh replacement bootstrap leaves no CLI link' \
+    test ! -e "$signal_fresh_home/.local/bin/rift-cli" -a ! -L "$signal_fresh_home/.local/bin/rift-cli"
+check 'TERM after fresh replacement bootstrap leaves no service loaded' \
+    test ! -e "$signal_fresh_home/.rift-agent-loaded"
+check 'TERM after fresh replacement bootstrap boots out the replacement service' \
+    grep -q '^bootout ' "$(account_launch_log signal-fresh)"
+check 'TERM after fresh replacement bootstrap does not bootstrap another agent' \
+    test "$(grep -c '^bootstrap ' "$(account_launch_log signal-fresh)" || true)" = 1
+
+# A failed first exchange restores the restart marker state instead of scheduling a restart.
+swap_marker_apps="$test_dir/swap-marker-apps"
+mkdir -p "$swap_marker_apps"
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$swap_marker_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install swap-marker-user --update || fail 'swap marker seed failed'
+swap_marker="$(account_restart_marker swap-marker-user)"
+check 'swap marker seed leaves no pending restart marker' test ! -e "$swap_marker"
+if APP_SOURCE="$failing_swap/Rift Fork.app" SOURCE_REV="$third_revision" \
+    REQ_FIXTURE="$first:$failing_swap" APPS_DIR="$swap_marker_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install swap-marker-user --update > "$test_dir/swap-marker-update.log" 2>&1; then
+    fail 'failed first exchange unexpectedly succeeded'
+fi
+pass 'failed first exchange makes the update fail'
+check 'failed first exchange leaves the app unchanged' \
+    test "$(tree_digest "$swap_marker_apps/Rift Fork.app")" = "$first_tree"
+check 'failed first exchange leaves no newly created restart marker' \
+    test ! -e "$swap_marker" -a ! -L "$swap_marker"
+swap_marker_restarts="$(restart_count "$(account_launch_log swap-marker-user)")"
+REQ_FIXTURE="$first" APPS_DIR="$swap_marker_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install swap-marker-user --attach || fail 'attach after failed first exchange failed'
+check 'attach after failed first exchange does not restart the unchanged agent' \
+    test "$(restart_count "$(account_launch_log swap-marker-user)")" = "$swap_marker_restarts"
+check 'attach after failed first exchange leaves no restart marker' \
+    test ! -e "$swap_marker"
+mkdir -p "$(dirname "$swap_marker")"
+printf 'preexisting restart\n' > "$swap_marker"
+if APP_SOURCE="$failing_swap/Rift Fork.app" SOURCE_REV="$third_revision" \
+    REQ_FIXTURE="$first:$failing_swap" APPS_DIR="$swap_marker_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install swap-marker-user --update > "$test_dir/swap-marker-preexisting.log" 2>&1; then
+    fail 'failed first exchange with a preexisting marker unexpectedly succeeded'
+fi
+check 'failed first exchange leaves a preexisting restart marker in place' \
+    test -f "$swap_marker"
+rm -f "$swap_marker"
+
+rollback_marker_apps="$test_dir/rollback-marker-apps"
+mkdir -p "$rollback_marker_apps"
+APP_SOURCE="$failing_swap/Rift Fork.app" SOURCE_REV="$third_revision" \
+    REQ_FIXTURE="$first:$failing_swap" APPS_DIR="$rollback_marker_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install rollback-marker-user --update || fail 'rollback marker seed failed'
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first:$failing_swap" APPS_DIR="$rollback_marker_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install rollback-marker-user --update || fail 'rollback marker second install failed'
+check 'rollback marker setup leaves the failing helper in the backup' \
+    test "$(app_revision "$rollback_marker_apps/.Rift Fork.app.previous")" = "$third_revision"
+rollback_marker="$(account_restart_marker rollback-marker-user)"
+if REQ_FIXTURE="$first:$failing_swap" APPS_DIR="$rollback_marker_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install rollback-marker-user --rollback > "$test_dir/rollback-marker-fail.log" 2>&1; then
+    fail 'rollback with a failing first exchange unexpectedly succeeded'
+fi
+pass 'failed rollback exchange makes rollback fail'
+check 'failed rollback exchange leaves no newly created restart marker' \
+    test ! -e "$rollback_marker" -a ! -L "$rollback_marker"
+check 'failed rollback exchange leaves the installed app unchanged' \
+    test "$(app_revision "$rollback_marker_apps/Rift Fork.app")" = "$first_revision"
+check 'failed rollback exchange leaves the backup unchanged' \
+    test "$(app_revision "$rollback_marker_apps/.Rift Fork.app.previous")" = "$third_revision"
+rollback_marker_restarts="$(restart_count "$(account_launch_log rollback-marker-user)")"
+REQ_FIXTURE="$first:$failing_swap" APPS_DIR="$rollback_marker_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install rollback-marker-user --attach || fail 'attach after failed rollback failed'
+check 'attach after failed rollback does not restart the unchanged agent' \
+    test "$(restart_count "$(account_launch_log rollback-marker-user)")" = "$rollback_marker_restarts"
+mkdir -p "$(dirname "$rollback_marker")"
+printf 'preexisting restart\n' > "$rollback_marker"
+if REQ_FIXTURE="$first:$failing_swap" APPS_DIR="$rollback_marker_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install rollback-marker-user --rollback > "$test_dir/rollback-marker-preexisting.log" 2>&1; then
+    fail 'failed rollback with a preexisting marker unexpectedly succeeded'
+fi
+check 'failed rollback exchange leaves a preexisting restart marker in place' \
+    test -f "$rollback_marker"
+rm -f "$rollback_marker"
+
+# Non-ASCII application paths round-trip exactly through the JSON plist writer and CLI link.
+unicode_apps="$test_dir/Café Apps"
+mkdir -p "$unicode_apps"
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$unicode_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install unicode-user --update || fail 'non-ASCII applications path install failed'
+unicode_agent="$(account_agent unicode-user)"
+unicode_program="$unicode_apps/Rift Fork.app/Contents/MacOS/rift"
+check 'non-ASCII path installs the app' \
+    test "$(app_revision "$unicode_apps/Rift Fork.app")" = "$first_revision"
+check 'non-ASCII path is written verbatim to the LaunchAgent' \
+    test "$(plist_raw "$unicode_agent" ProgramArguments.0)" = "$unicode_program"
+printf '%s\n' "$unicode_program" > "$test_dir/unicode-program.expected"
+plist_raw "$unicode_agent" ProgramArguments.0 > "$test_dir/unicode-program.actual"
+check 'non-ASCII LaunchAgent path round-trips exact UTF-8 bytes' \
+    cmp -s "$test_dir/unicode-program.expected" "$test_dir/unicode-program.actual"
+check 'non-ASCII path CLI link targets the app' \
+    test "$(readlink "$(account_bin unicode-user)/rift-cli")" = "$unicode_apps/Rift Fork.app/Contents/MacOS/rift-cli"
+check 'non-ASCII path agent starts the installed revision' \
+    test "$(tail -n 1 "$(account_started_log unicode-user)")" = "rift 0.8.2+${first_revision:0:12}"
+
+# TERM after the second exchange preserves matched provenance for app, backup, and staging.
+second_exchange_apps="$test_dir/second-exchange-apps"
+mkdir -p "$second_exchange_apps"
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$second_exchange_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install second-exchange-user --update || fail 'second-exchange first seed failed'
+APP_SOURCE="$second/Rift Fork.app" SOURCE_REV="$second_revision" \
+    REQ_FIXTURE="$first:$second" APPS_DIR="$second_exchange_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install second-exchange-user --update || fail 'second-exchange second seed failed'
+second_exchange_rc=0
+APP_SOURCE="$second_interrupt_swap/Rift Fork.app" SOURCE_REV="$third_revision" \
+    REQ_FIXTURE="$second:$second_interrupt_swap" APPS_DIR="$second_exchange_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline \
+    run_install second-exchange-user --update > "$test_dir/second-exchange.log" 2>&1 || second_exchange_rc=$?
+if [[ "$second_exchange_rc" != 143 ]]; then
+    cat "$test_dir/second-exchange.log" >&2
+    fail "TERM after second exchange returned $second_exchange_rc instead of 143"
+fi
+pass 'TERM after the second exchange exits with TERM status'
+check 'TERM after the second exchange leaves the new app active' \
+    test "$(app_revision "$second_exchange_apps/Rift Fork.app")" = "$third_revision"
+check 'TERM after the second exchange leaves the previous active app as backup' \
+    test "$(app_revision "$second_exchange_apps/.Rift Fork.app.previous")" = "$second_revision"
+second_exchange_stage="$(find "$second_exchange_apps" -mindepth 1 -maxdepth 1 -type d -name '.rift-staging.*' | head -n 1)"
+[[ -n "$second_exchange_stage" ]] || fail 'second-exchange interruption did not preserve staging'
+check 'TERM after the second exchange preserves the older backup in staging' \
+    test "$(app_revision "$second_exchange_stage/Rift Fork.app")" = "$first_revision"
+check_provenance 'second-exchange interruption keeps matching app provenance' \
+    "$second_exchange_apps/.Rift Fork.app.release" "$third_revision" local -
+check_provenance 'second-exchange interruption keeps matching backup provenance' \
+    "$second_exchange_apps/.Rift Fork.app.previous.release" "$second_revision" local -
+check_provenance 'second-exchange interruption keeps matching staged provenance' \
+    "$second_exchange_stage/Rift Fork.app.release" "$first_revision" local -
+check 'second-exchange recovery app, backup, and staging contents are distinct' \
+    test "$(app_content_digest "$second_exchange_apps/Rift Fork.app")" != "$(app_content_digest "$second_exchange_apps/.Rift Fork.app.previous")" -a \
+        "$(app_content_digest "$second_exchange_apps/.Rift Fork.app.previous")" != "$(app_content_digest "$second_exchange_stage/Rift Fork.app")"
+rm -rf -- "$second_exchange_stage"
+
+# Cleanup reconciles provenance matched to actual bundles when rollback stops between provenance writes.
+rollback_recovery_apps="$test_dir/rollback-recovery-apps"
+mkdir -p "$rollback_recovery_apps"
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$rollback_recovery_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install rollback-recovery-user --update || fail 'rollback recovery first seed failed'
+APP_SOURCE="$second/Rift Fork.app" SOURCE_REV="$second_revision" \
+    REQ_FIXTURE="$first:$second" APPS_DIR="$rollback_recovery_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install rollback-recovery-user --update || fail 'rollback recovery second seed failed'
+rollback_recovery_tmp="$test_dir/rollback-recovery-tmp"
+mkdir -p "$rollback_recovery_tmp"
+cp "$rollback_recovery_apps/.Rift Fork.app.release" "$rollback_recovery_tmp/rb.app.prov"
+cp "$rollback_recovery_apps/.Rift Fork.app.previous.release" "$rollback_recovery_tmp/rb.backup.prov"
+"$rollback_recovery_apps/Rift Fork.app/Contents/MacOS/rift-swap" \
+    "$rollback_recovery_apps/Rift Fork.app" "$rollback_recovery_apps/.Rift Fork.app.previous" ||
+    fail 'rollback recovery fixture swap failed'
+cp "$rollback_recovery_tmp/rb.backup.prov" "$rollback_recovery_apps/.Rift Fork.app.release"
+cp "$rollback_recovery_tmp/rb.backup.prov" "$rollback_recovery_apps/.Rift Fork.app.previous.release"
+grep -Fxq "REVISION=$first_revision" "$rollback_recovery_apps/.Rift Fork.app.previous.release" ||
+    fail 'rollback recovery fixture did not create a stale backup sidecar'
+(
+    export HOME="$test_dir/accounts/rollback-recovery-user"
+    export RIFT_APPLICATIONS_DIR="$rollback_recovery_apps"
+    source "$repo_first/rift-install.sh"
+    tmp="$rollback_recovery_tmp"
+    stage_root=""
+    stage_old=0
+    PROVENANCE_RECOVERY="rollback"
+    cleanup
+) > "$test_dir/rollback-recovery-cleanup.log" 2>&1 || true
+check 'rollback provenance-phase cleanup leaves the restored backup app' \
+    test "$(app_revision "$rollback_recovery_apps/Rift Fork.app")" = "$first_revision"
+check 'rollback provenance-phase cleanup leaves the replaced app as backup' \
+    test "$(app_revision "$rollback_recovery_apps/.Rift Fork.app.previous")" = "$second_revision"
+check_provenance 'rollback provenance-phase cleanup writes matching app provenance' \
+    "$rollback_recovery_apps/.Rift Fork.app.release" "$first_revision" local -
+check_provenance 'rollback provenance-phase cleanup writes matching backup provenance' \
+    "$rollback_recovery_apps/.Rift Fork.app.previous.release" "$second_revision" local -

@@ -85,9 +85,11 @@ Installed releases record their origin in hidden sidecar files `.Rift Fork.app.r
 `.Rift Fork.app.previous.release` (revision, source release or local, pinned archive checksum and the content
 digest of the installed bundle). A matching release pin and matching bundle digest skip another download; a
 local build, a different pin or a different payload under the same revision is never mistaken for the pinned
-release. The swap helper atomically exchanges the app directories so
-`/Applications/Rift Fork.app` never disappears during an update or rollback. If a later backup or legacy
-rotation fails, the previous app is preserved in a hidden staging recovery directory instead of being deleted.
+release. If the installed bundle already matches the verified candidate but its sidecar is missing or stale,
+the installer repairs the sidecar in place and keeps the distinct backup. The swap helper atomically exchanges
+the app directories so `/Applications/Rift Fork.app` never disappears during an update or rollback. If a later
+backup or legacy rotation fails, the previous app is preserved in a hidden staging recovery directory instead
+of being deleted.
 
 `./rift-install.sh --update` installs or updates the app from a local source (`RIFT_APP_SOURCE`, verified
 against the expected revision and skipping pin and network) or from the pinned release, then attaches the
@@ -116,9 +118,10 @@ pre-existing app that is invalid or from the legacy ad hoc build is moved to the
 journal; the installer holds the lock for one operation and releases it on exit. An update never edits another
 account's LaunchAgent: other accounts keep the fixed path and pick up the new app at their next launch or login.
 A differing previous LaunchAgent is saved as `<agent>.previous` before being replaced. If attaching the
-current account fails after the agent was unloaded, the installer restores the previous plist, wrapper, CLI
-link and re-bootstraps the previous agent. If restarting an unchanged agent fails, a pending-restart marker
-makes the next attach retry the restart.
+current account fails or is interrupted, the installer restores the previous plist, wrapper and CLI link, then
+returns the loaded service to its previous state: it reloads the previous agent when one was loaded, or unloads
+the replacement and leaves no service when none was. If restarting an unchanged agent fails, a pending-restart
+marker makes the next attach retry the restart.
 
 For the multi-account pilot, install or update once with administrator access, then run
 `./rift-install.sh --attach` in each additional account without administrator access. Each account has its own
