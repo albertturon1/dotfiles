@@ -6,8 +6,27 @@ fork_git() (
     git -C vendor/rift "$@"
 )
 
-while read -r local_ref local_oid remote_ref _remote_oid; do
-    [[ "$remote_ref" == refs/heads/main && "$local_ref" != '(delete)' ]] || continue
+push_touches_rift() {
+    local local_oid="$1" remote_oid="$2"
+    local changed=""
+    if [[ "$remote_oid" =~ ^0+$ ]]; then
+        changed="$(git log --format= --name-only --not --remotes "$local_oid" 2>/dev/null || true)"
+    else
+        changed="$(git diff --name-only "$remote_oid" "$local_oid" 2>/dev/null)" || return 0
+    fi
+    grep -Eq '^(install\.sh|rift-install\.sh|rift-dev\.sh|\.gitmodules|\.githooks/.*|rift-tests/.*|rift-app(/.*)?|vendor/rift(/.*)?)$' <<< "$changed"
+}
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+"$repo/.githooks/check-local" || exit 1
+
+run_install_tests=false
+while read -r local_ref local_oid remote_ref remote_oid; do
+    [[ "$local_ref" == '(delete)' ]] && continue
+    if [[ -z "${RIFT_HOOK_REAL_GIT:-}" ]] && push_touches_rift "$local_oid" "$remote_oid"; then
+        run_install_tests=true
+    fi
+    [[ "$remote_ref" == refs/heads/main ]] || continue
 
     read -r mode type revision _path <<< "$(git ls-tree "$local_oid" -- vendor/rift)"
     if [[ "$mode" != 160000 || "$type" != commit || ! "$revision" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
@@ -23,7 +42,7 @@ while read -r local_ref local_oid remote_ref _remote_oid; do
                 exit 1
             fi
         fi
-        installer_changes="$(git status --porcelain --untracked-files=normal -- install.sh rift-install.sh rift-dev.sh rift-tests rift-app .gitmodules .githooks/pre-push)"
+        installer_changes="$(git status --porcelain --untracked-files=normal -- install.sh rift-install.sh rift-dev.sh rift-tests rift-app .gitmodules .githooks)"
         if [[ -n "$installer_changes" ]]; then
             echo 'Push blocked: commit the current Rift installer and release scripts before publishing dotfiles.' >&2
             exit 1
@@ -43,3 +62,7 @@ while read -r local_ref local_oid remote_ref _remote_oid; do
         fi
     done
 done
+
+if [[ "$run_install_tests" == true ]]; then
+    "$repo/rift-tests/test-install.sh" || exit 1
+fi

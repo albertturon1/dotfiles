@@ -1,5 +1,7 @@
 # Good and Bad Tests
 
+Prefer integration and end-to-end tests for behavior users can observe. Add a unit test only for a narrow, confirmed regression or when the user asks. For an invariant over many inputs, prefer a property-based test with an independent oracle. See [mocking.md](mocking.md) for dependency injection and test doubles.
+
 ## Good Tests
 
 **Integration-style**: Test through real interfaces, not mocks of internal parts.

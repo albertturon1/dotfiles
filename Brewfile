@@ -1,6 +1,6 @@
 # Core tools for dotfiles management
 brew "stow"
-brew "node"  # Node/npm for Pi web-tools runtime dependencies
+brew "node"
 
 # Tools with configs in dotfiles
 brew "neovim"

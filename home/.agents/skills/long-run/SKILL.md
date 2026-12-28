@@ -1,16 +1,19 @@
 ---
 name: long-run
-description: Keep the Mac awake during long unattended work, then release it. Use when the user leaves the computer (overnight, a meeting, "zostawiam to na noc"), says "pracuj aż", "work until it passes", or wants a notification or sleep when the work ends.
+description: Keep a Mac awake during unattended work and manage sleep or notification when the run ends. Use when the user asks to keep the machine awake, leaves a task running unattended, or asks for sleep or a notification at the end.
 ---
 
 # Long run
 
-1. **Done criterion.** Write the outcome that ends the run as a checkable condition (for example "local `main` equals `origin/main` and contains the squash"). Set an attempt limit (default 3) for each failing step. Done when both are written down before work starts.
-2. **Awake.** Start one `caffeinate -i -t <cap-seconds>` in the background (`-i` blocks idle sleep and leaves the screen lock alone; `-t` is the hard cap, default 8 hours, and releases the assertion even if the agent dies). Save its PID in `$TMPDIR/long-run/<session>.pid`. Verify it: `ps -p <pid> -o command=` shows caffeinate and `pmset -g assertions` lists `PreventUserIdleSystemSleep`. When it fails to start, tell the user and carry on without it. Skip the start when your own PID file shows a live one.
-3. **Work.** Track every task that needs the computer: background commands, delegated agents, scheduled children. A task with unknown status counts as running. Silence from a task is not completion.
-4. **Release.** Release only when every tracked task is `completed`, `failed`, or `cancelled` and the done criterion is checked. Then:
-   - read the PID file, confirm the command is caffeinate, kill that PID only; leave other caffeinate processes alone and mention them if they would keep the Mac awake;
-   - run `pmset -g assertions` and confirm your assertion is gone.
-5. **Finish.** Send `osascript -e 'display notification "<result>" with title "long-run"'`. Sleep (`pmset sleepnow`) only when the user asked for it in this run, and only after a `completed` outcome. After a failure keep the Mac awake and leave the state for the user.
+1. Define completion as an observable result. Start one `caffeinate -i -t <seconds>` for this run with a hard cap (default eight hours) and save its PID in a run-specific file. Confirm with `ps -p <pid> -o command=` and `pmset -g assertions`. If the assertion fails to start or expires while work is still active, report that and continue tracking the work.
+2. Track the work and its dependent commands and delegates. Retry recoverable failures within the task's constraints. A required task with unknown status or an outcome still waiting for verification is still in progress.
+3. Apply the outcome below. Only manage the `caffeinate` instance started for this run. Verify its saved process identity before stopping it. If it already exited, the assertion has expired.
 
-Closing the lid sleeps a Mac regardless of caffeinate (without AC power and an external display); ask the user to leave it open.
+| Outcome | Action |
+| --- | --- |
+| In progress | Keep the assertion active within its cap and keep tracking the work. |
+| Succeeded | Confirm the completion condition and all tracked work has ended. Release this run's assertion and verify the release with `pmset -g assertions`. Send the result notification before sleeping the Mac if the user requested sleep for this run. |
+| Failed or blocked | Report the blocker. Leave this run's existing assertion to expire at its original cap. |
+| Cancelled | Release this run's assertion when its work has stopped. |
+
+Send a macOS notification with `osascript` for each terminal outcome and report it in the conversation. An idle sleep assertion does not guarantee wakefulness with the lid closed.

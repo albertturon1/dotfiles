@@ -1,6 +1,6 @@
 # Examples
 
-Worked cases for [SKILL.md](SKILL.md). Pick the nearest one; adapt the shape, not the wording. `<artifacts>` stands for the run's artifact directory from step 5.
+Worked cases for [SKILL.md](SKILL.md). Pick the nearest one; adapt the shape, not the wording. `<artifacts>` stands for the run's artifact directory.
 
 ## Choose a model with the active account
 
@@ -22,9 +22,9 @@ Situation: the decisions are closed in the user's spec and the conversation move
 
 ```
 Goal: implement CSV export as specified.
-Working directory: /Users/work/app
+Working directory: <checkout>
 Read first: AGENTS.md, and the spec at <location the user gave> (sections "Implementation Decisions", "Testing Decisions").
-Role: implement. Edit only inside /Users/work/app. No commit, merge, push, or branch switch. Base: <sha>.
+Role: implement. Edit only inside <checkout>. No commit, merge, push, or branch switch. Base: <sha>.
 Artifact directory: <artifacts>
 Done when, with evidence you choose:
   - a check for the export exists, fails before your change, and passes after it;
@@ -55,7 +55,7 @@ Post-check: open at least one screenshot you choose yourself.
 
 ```
 Role: review. Make no change inside the repository.
-Goal: apply review-delegated-change to the autosave patch, including new files.
+Goal: follow the delegated patch review instructions in references/review-and-verify.md for the autosave patch, including new files.
 Scope: <changed paths>, compared with <dispatch baseline>.
 Constraints: one transition function owns save state; an older response must
 not replace the latest saved version. See <plan> for the state table.

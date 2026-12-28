@@ -1,0 +1,60 @@
+#!/bin/bash
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo"
+
+failed=0
+
+for script in install.sh rift-install.sh rift-dev.sh rift-tests/*.sh .githooks/*; do
+    [[ -f "$script" ]] || continue
+    if ! bash -n "$script"; then
+        echo "check-local: syntax error in $script" >&2
+        failed=1
+    fi
+done
+for script in home/.zsh/*.zsh; do
+    [[ -f "$script" ]] || continue
+    if ! zsh -n "$script"; then
+        echo "check-local: syntax error in $script" >&2
+        failed=1
+    fi
+done
+
+while IFS= read -r link; do
+    if [[ ! -e "$link" ]]; then
+        echo "check-local: dangling symlink $link -> $(readlink "$link")" >&2
+        failed=1
+    fi
+done < <(find home -type l)
+
+for dir in home/.agents/skills/*/; do
+    name="$(basename "$dir")"
+    file="$dir/SKILL.md"
+    if [[ ! -f "$file" ]]; then
+        echo "check-local: missing $file" >&2
+        failed=1
+        continue
+    fi
+    if [[ "$(head -n 1 "$file")" != "---" ]]; then
+        echo "check-local: $file has no frontmatter" >&2
+        failed=1
+        continue
+    fi
+    frontmatter="$(awk 'NR == 1 { next } /^---$/ { exit } { print }' "$file")"
+    skill_name="$(printf '%s\n' "$frontmatter" | sed -n 's/^name:[[:space:]]*//p' | head -n 1)"
+    description="$(printf '%s\n' "$frontmatter" | sed -n 's/^description:[[:space:]]*//p' | head -n 1)"
+    if [[ "$skill_name" != "$name" ]]; then
+        echo "check-local: $file name '$skill_name' does not match directory '$name'" >&2
+        failed=1
+    fi
+    if [[ -z "$description" ]]; then
+        echo "check-local: $file has no description" >&2
+        failed=1
+    fi
+done
+
+if (( failed )); then
+    exit 1
+fi
+echo 'check-local: dotfiles checks passed'

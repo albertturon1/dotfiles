@@ -13,7 +13,14 @@ When exploring the codebase, read `GLOSSARY.md` (if it exists) so test names and
 
 Tests verify behavior through public interfaces, not implementation details. Code can change entirely; tests shouldn't. A good test reads like a specification: "user can checkout with valid cart" tells you exactly what capability exists, and it survives refactors because it doesn't care about internal structure.
 
-See [tests.md](tests.md) for examples and [mocking.md](mocking.md) for mocking guidelines.
+See [tests.md](tests.md) for examples and [mocking.md](mocking.md) for dependency and test-double rules.
+
+## Test type and consent
+
+- Integration and end-to-end tests are the default proof for user-visible behavior; prefer them over unit tests. Add or change unit tests only when the user asks or a confirmed regression needs a narrow test.
+- Keep a test only when it catches a realistic regression that existing checks miss and users would hit, or guards high-consequence behavior; otherwise keep the proof temporary.
+- Never mock code you own or internal collaborators. Inject external dependencies so isolated tests exercise the real module; integration and end-to-end tests use real dependencies where feasible.
+- For an invariant over many inputs or events, write a property-based test with an independent oracle instead of a table of examples.
 
 ## Seams: where tests go
 

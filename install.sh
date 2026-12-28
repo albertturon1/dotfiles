@@ -2,12 +2,13 @@
 set -euo pipefail
 
 DOTFILES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WEB_TOOLS_DIR="$DOTFILES_DIR/home/.pi/agent/extensions/web-tools"
 # Pinned so a fresh machine gets a known version; bump deliberately after reading the release notes.
 PLANNOTATOR_VERSION=v0.28.51
 PLANNOTATOR_INSTALLER_URL=https://raw.githubusercontent.com/backnotprop/plannotator/dd204b5108e52017885d0db5da532e209a9e4e1d/scripts/install.sh
-# Remote installers are fetched from a commit URL, so their content cannot change. Move to a newer commit only after reading the new script.
+PLANNOTATOR_INSTALLER_SHA256=004e897c19b06d9c7c697914a81d74d147a9c7df8035a5252d0a66a2312f72cd
+# The commit URL freezes the content; the hash makes any unexpected change fail loudly.
 FFF_INSTALLER_URL=https://raw.githubusercontent.com/dmtrkovalenko/fff.nvim/e3f694a2e4f82bb755418e8d305dcff779c59c27/install-mcp.sh
+FFF_INSTALLER_SHA256=510ecb5a5151ded8f08efedfc73898464a8470ed8c256853db31a19216a25546
 COMPLETED=""
 SKIPPED=""
 FAILED=""
@@ -95,7 +96,6 @@ install_packages() {
     echo 'Installing missing Brewfile packages...'
     HOMEBREW_NO_AUTO_UPDATE=1 brew bundle --no-upgrade --file="$DOTFILES_DIR/Brewfile" || return 1
     check_tools stow || return 1
-    if [[ -f "$WEB_TOOLS_DIR/package.json" ]]; then check_tools node npm || return 1; fi
 }
 
 configure_shell_and_git() {
@@ -122,8 +122,8 @@ configure_shell_and_git() {
 
 # Runs a remote installer. The URL must name a commit (40 hex characters), never a branch or a website, so a moved target can't change what runs.
 run_pinned_installer() {
-    local name="$1" url="$2" installer
-    shift 2
+    local name="$1" url="$2" expected="$3" installer actual
+    shift 3
     if [[ ! "$url" =~ /[0-9a-f]{40}/ ]]; then
         echo "The $name installer URL must point at a commit, not a branch or a website: $url" >&2
         return 1
@@ -132,6 +132,12 @@ run_pinned_installer() {
     if ! curl -fsSL "$url" -o "$installer"; then
         rm -f "$installer"
         echo "Could not download the $name installer" >&2
+        return 1
+    fi
+    actual="$(shasum -a 256 "$installer" | awk '{print $1}')" || { rm -f "$installer"; return 1; }
+    if [[ "$actual" != "$expected" ]]; then
+        rm -f "$installer"
+        echo "The $name installer checksum does not match the pinned SHA256" >&2
         return 1
     fi
     if ! bash "$installer" "$@"; then
@@ -146,7 +152,7 @@ install_fff() {
         SKIPPED+=$'\n  - FFF MCP already installed'
         return 0
     fi
-    run_pinned_installer fff "$FFF_INSTALLER_URL" || return 1
+    run_pinned_installer fff "$FFF_INSTALLER_URL" "$FFF_INSTALLER_SHA256" || return 1
     command -v fff-mcp >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/fff-mcp" ]] || return 1
     COMPLETED+=$'\n  - FFF MCP installed'
 }
@@ -160,7 +166,7 @@ install_plannotator() {
         return 0
     fi
     # User-invoked skills only; the installer otherwise turns on model invocation for review skills.
-    run_pinned_installer plannotator "$PLANNOTATOR_INSTALLER_URL" \
+    run_pinned_installer plannotator "$PLANNOTATOR_INSTALLER_URL" "$PLANNOTATOR_INSTALLER_SHA256" \
         --version "$PLANNOTATOR_VERSION" --extras --non-interactive --model-invocable none || return 1
     echo "Plannotator now: $(plannotator --version)"
     COMPLETED+=$'\n  - Plannotator installed at pinned version'
@@ -181,7 +187,7 @@ main() {
         COMPLETED+=$'\n  - Brewfile packages updated'
         return 0
     fi
-    check_tools git curl || return 1
+    check_tools git curl shasum || return 1
     if [[ "$mode" == check ]]; then
         check_tools brew stow || return 1
     else
@@ -191,7 +197,6 @@ main() {
     COMPLETED+=$'\n  - Dotfiles checked for conflicts'
     if [[ "$mode" == check ]]; then
         check_tools || return 1
-        if [[ -f "$WEB_TOOLS_DIR/package.json" ]]; then check_tools node npm || return 1; fi
         HOMEBREW_NO_AUTO_UPDATE=1 brew bundle check --no-upgrade --file="$DOTFILES_DIR/Brewfile" || { fail 'Brewfile dependency check failed; inspect the Homebrew output'; return 1; }
         COMPLETED+=$'\n  - Dependencies checked; no installation performed'
         return 0
@@ -202,12 +207,6 @@ main() {
     COMPLETED+=$'\n  - Dotfiles linked'
     "$DOTFILES_DIR/rift-install.sh" || { fail 'Could not install the Rift fork (see rift-install.sh)'; return 1; }
     COMPLETED+=$'\n  - Rift fork installed'
-    if [[ -f "$WEB_TOOLS_DIR/package.json" ]]; then
-        npm install --prefix "$WEB_TOOLS_DIR" --omit=dev --no-package-lock --ignore-scripts || { fail 'Pi web-tools dependency installation failed'; return 1; }
-        COMPLETED+=$'\n  - Pi web-tools dependencies installed'
-    else
-        SKIPPED+=$'\n  - Pi web-tools not present'
-    fi
     configure_shell_and_git || { fail 'Shell or Git configuration failed'; return 1; }
     install_fff || fail 'FFF MCP installation failed' || true
     install_plannotator || fail 'Plannotator installation failed' || true

@@ -1,59 +1,36 @@
-# When to Mock
+# Dependencies and Test Doubles
 
-Mock at **system boundaries** only:
+Dependency injection is for isolation and substitutability, not for turning internal collaborators into mocks. A test should exercise the real module under test; replace only what crosses the system boundary.
 
-- External APIs (payment, email, etc.)
-- Databases (sometimes - prefer test DB)
-- Time/randomness
-- File system (sometimes)
+## Isolated tests (unit and component)
 
-Don't mock:
+Inject external dependencies through an explicit interface so the test can supply a controllable boundary implementation and run the real module in isolation.
 
-- Your own classes/modules
-- Internal collaborators
-- Anything you control
-
-## Designing for Mockability
-
-At system boundaries, design interfaces that are easy to mock:
-
-**1. Use dependency injection**
-
-Pass external dependencies in rather than creating them internally:
+- Do not mock, spy on, or stub modules, classes, or functions you own.
+- If an isolated test needs an internal collaborator replaced, fix the seam in production code instead: pass the dependency in, split the module, or move the boundary to the edge.
+- Keep injected interfaces specific to the operations used, so each double has a simple, typed contract instead of one generic fetcher with conditional branches.
 
 ```typescript
-// Easy to mock
-function processPayment(order, paymentClient) {
+// Real module under test; the external payment boundary is injected.
+function processPayment(order: Order, paymentClient: PaymentClient) {
   return paymentClient.charge(order.total);
 }
-
-// Hard to mock
-function processPayment(order) {
-  const client = new StripeClient(process.env.STRIPE_KEY);
-  return client.charge(order.total);
-}
 ```
 
-**2. Prefer SDK-style interfaces over generic fetchers**
+## Integration and end-to-end tests
 
-Create specific functions for each external operation instead of one generic function with conditional logic:
+These tests exercise real components together and use real dependencies wherever the environment can run them:
 
-```typescript
-// GOOD: Each function is independently mockable
-const api = {
-  getUser: (id) => fetch(`/users/${id}`),
-  getOrders: (userId) => fetch(`/users/${userId}/orders`),
-  createOrder: (data) => fetch('/orders', { method: 'POST', body: data }),
-};
+- a temporary or dedicated database, not an in-memory fake of your own data layer;
+- the real filesystem in a temporary directory;
+- a locally started server or service, and a real browser for user flows.
 
-// BAD: Mocking requires conditional logic inside the mock
-const api = {
-  fetch: (endpoint, options) => fetch(endpoint, options),
-};
-```
+Use a double only when a dependency cannot run locally, such as a third-party API without a sandbox or a production-only service. Keep it at the boundary, make it behave like the real contract, and list the behaviors it leaves unverified.
 
-The SDK approach means:
-- Each mock returns one specific shape
-- No conditional logic in test setup
-- Easier to see which endpoints a test exercises
-- Type safety per endpoint
+## Boundaries that may be replaced
+
+- External APIs and third-party services
+- Time and randomness
+- Network or process boundaries when the real dependency is unavailable locally
+
+Prefer a real test database and real temporary files over doubles. Assert on observable behavior and returned results, not on calls to internal collaborators.
