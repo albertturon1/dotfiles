@@ -1,8 +1,26 @@
 #!/bin/bash
 set -euo pipefail
 
+for local_env_variable in $(git rev-parse --local-env-vars); do
+    unset "$local_env_variable"
+done
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo"
+
+hook_tmp=""
+cleanup_hook() {
+    if [[ -n "$hook_tmp" ]]; then
+        /bin/rm -rf -- "$hook_tmp" || true
+        hook_tmp=""
+    fi
+}
+trap cleanup_hook EXIT
+
 fork_git() (
-    for variable in $(git rev-parse --local-env-vars); do unset "$variable"; done
+    for local_env_variable in $(git rev-parse --local-env-vars); do
+        unset "$local_env_variable"
+    done
     git -C vendor/rift "$@"
 )
 
@@ -17,7 +35,49 @@ push_touches_rift() {
     grep -Eq '^(install\.sh|rift-install\.sh|rift-dev\.sh|rift-release\.pin|\.gitmodules|\.githooks/.*|rift-tests/.*|rift-app(/.*)?|vendor/rift(/.*)?)$' <<< "$changed"
 }
 
-repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+parse_outgoing_pin() {
+    local pin_file="$1"
+    local line seen_revision=0 seen_sha256=0
+    outgoing_pin_revision=""
+    outgoing_pin_sha256=""
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        case "$line" in
+            REVISION=*)
+                if (( seen_revision )); then
+                    echo 'Push blocked: outgoing rift-release.pin is malformed: duplicate REVISION.' >&2
+                    return 1
+                fi
+                seen_revision=1
+                outgoing_pin_revision="${line#REVISION=}"
+                ;;
+            SHA256=*)
+                if (( seen_sha256 )); then
+                    echo 'Push blocked: outgoing rift-release.pin is malformed: duplicate SHA256.' >&2
+                    return 1
+                fi
+                seen_sha256=1
+                outgoing_pin_sha256="${line#SHA256=}"
+                ;;
+            *)
+                echo 'Push blocked: outgoing rift-release.pin is malformed.' >&2
+                return 1
+                ;;
+        esac
+    done < "$pin_file"
+    if (( seen_revision == 0 || seen_sha256 == 0 )); then
+        echo 'Push blocked: outgoing rift-release.pin is malformed.' >&2
+        return 1
+    fi
+    if [[ ! "$outgoing_pin_revision" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+        echo 'Push blocked: outgoing rift-release.pin has an invalid REVISION.' >&2
+        return 1
+    fi
+    if [[ ! "$outgoing_pin_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+        echo 'Push blocked: outgoing rift-release.pin has an invalid SHA256.' >&2
+        return 1
+    fi
+}
+
 bash "$repo/.githooks/check-local" || exit 1
 
 run_install_tests=false
@@ -28,8 +88,8 @@ while read -r local_ref local_oid remote_ref remote_oid; do
     fi
     [[ "$remote_ref" == refs/heads/main ]] || continue
 
-    read -r mode type revision _path <<< "$(git ls-tree "$local_oid" -- vendor/rift)"
-    if [[ "$mode" != 160000 || "$type" != commit || ! "$revision" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    read -r mode type submodule_revision _path <<< "$(git ls-tree "$local_oid" -- vendor/rift)"
+    if [[ "$mode" != 160000 || "$type" != commit || ! "$submodule_revision" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
         echo 'Push blocked: outgoing main must pin the vendor/rift submodule.' >&2
         exit 1
     fi
@@ -37,33 +97,72 @@ while read -r local_ref local_oid remote_ref remote_oid; do
         if [[ -e vendor/rift/.git ]]; then
             fork_status="$(fork_git status --porcelain --untracked-files=normal)"
             fork_head="$(fork_git rev-parse HEAD)"
-            if [[ -n "$fork_status" || "$fork_head" != "$revision" ]]; then
+            if [[ -n "$fork_status" || "$fork_head" != "$submodule_revision" ]]; then
                 echo 'Push blocked: outgoing main does not include the local Rift work. Commit the fork, run ./rift-dev.sh ship, then commit the staged vendor/rift pointer.' >&2
                 exit 1
             fi
         fi
-        installer_changes="$(git status --porcelain --untracked-files=normal -- install.sh rift-install.sh rift-dev.sh rift-tests rift-app .gitmodules .githooks)"
+        installer_changes="$(git status --porcelain --untracked-files=normal -- install.sh rift-install.sh rift-dev.sh rift-release.pin rift-tests rift-app .gitmodules .githooks)"
         if [[ -n "$installer_changes" ]]; then
             echo 'Push blocked: commit the current Rift installer and release scripts before publishing dotfiles.' >&2
             exit 1
         fi
     fi
+
+    pin_entry="$(git ls-tree "$local_oid" -- rift-release.pin)"
+    if [[ -z "$pin_entry" ]]; then
+        echo 'Push blocked: outgoing main has no rift-release.pin. Publish the Rift release with ./rift-dev.sh ship, then commit the pin.' >&2
+        exit 1
+    fi
+    read -r pin_mode pin_type pin_blob pin_path <<< "$pin_entry"
+    if [[ "$pin_mode" != 100644 || "$pin_type" != blob || "$pin_path" != rift-release.pin ]]; then
+        echo 'Push blocked: outgoing rift-release.pin is not a regular file.' >&2
+        exit 1
+    fi
+    if [[ -z "$hook_tmp" ]]; then
+        hook_tmp="$(mktemp -d)" || exit 1
+    fi
+    pin_file="$hook_tmp/pin-$local_oid"
+    git cat-file blob "$pin_blob" > "$pin_file" || {
+        echo 'Push blocked: could not read outgoing rift-release.pin.' >&2
+        exit 1
+    }
+    parse_outgoing_pin "$pin_file" || exit 1
+    if [[ "$outgoing_pin_revision" != "$submodule_revision" ]]; then
+        echo "Push blocked: rift-release.pin REVISION $outgoing_pin_revision does not match the vendor/rift commit $submodule_revision." >&2
+        exit 1
+    fi
+
     release_url="$(git config --blob "$local_oid:.gitmodules" --get submodule.vendor/rift.url)" || {
         echo 'Push blocked: outgoing main has no Rift repository URL.' >&2
         exit 1
     }
-    build="build-${revision:0:12}"
-    download="${release_url%.git}/releases/download/$build/rift-fork-macos-arm64.tar.gz"
-    for asset in "$download" "$download.sha256"; do
-        if ! curl --fail --silent --show-error --location --head --output /dev/null \
-            --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-time 20 -- "$asset"; then
-            echo "Push blocked: could not reach $asset. Publish Rift $build or retry when GitHub is reachable." >&2
-            exit 1
-        fi
-    done
+    build="build-${submodule_revision:0:12}"
+    asset_url="${release_url%.git}/releases/download/$build/rift-fork-macos-arm64.tar.gz"
+    archive_file="$hook_tmp/rift-$local_oid.tar.gz"
+    if ! curl --fail --silent --show-error --location --output "$archive_file" \
+        --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-time 120 -- "$asset_url"; then
+        echo "Push blocked: could not reach $asset_url. Publish Rift $build or retry when GitHub is reachable." >&2
+        exit 1
+    fi
+    archive_sha256="$(shasum -a 256 "$archive_file" | awk '{print $1}')" || {
+        echo "Push blocked: could not checksum the release archive for $build." >&2
+        exit 1
+    }
+    if [[ "$archive_sha256" != "$outgoing_pin_sha256" ]]; then
+        echo "Push blocked: the Rift release archive for $build does not match the SHA256 in rift-release.pin." >&2
+        exit 1
+    fi
+    rm -f -- "$pin_file" "$archive_file"
 done
 
 if [[ "$run_install_tests" == true ]]; then
-    bash "$repo/rift-tests/test-install.sh" || exit 1
-    bash "$repo/rift-tests/test-release-guard.sh" || exit 1
+    (
+        for local_env_variable in $(git rev-parse --local-env-vars); do
+            unset "$local_env_variable"
+        done
+        cd "$repo"
+        bash "$repo/rift-tests/test-install.sh" || exit 1
+        bash "$repo/rift-tests/test-release-guard.sh" || exit 1
+    ) || exit 1
 fi

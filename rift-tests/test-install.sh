@@ -1,8 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 
+for local_env_variable in $(git rev-parse --local-env-vars); do
+    unset "$local_env_variable"
+done
+
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-test_dir="$(mktemp -d)"
+test_dir="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf -- "$test_dir"' EXIT
 
 pass() { printf 'PASS %s\n' "$1"; }
@@ -26,27 +30,37 @@ mkdir -p "$main_apps"
 main_app="$main_apps/Rift Fork.app"
 main_backup="$main_apps/.Rift Fork.app.previous"
 main_legacy="$main_apps/.Rift Fork.app.legacy"
+main_release="$main_apps/.Rift Fork.app.release"
+main_backup_release="$main_apps/.Rift Fork.app.previous.release"
 
 cat > "$test_dir/commands/launchctl" <<'SCRIPT'
 #!/bin/bash
 set -euo pipefail
 home="${HOME:?}"
+mode="${RIFT_TEST_LAUNCH_MODE:-}"
 printf '%s\n' "$*" >> "$home/.rift-launchctl.log"
 case "${1:-}" in
     print)
         [[ -f "$home/.rift-agent-loaded" ]]
         ;;
     bootstrap)
-        if [[ "${RIFT_TEST_LAUNCH_MODE:-}" == transient && ! -e "$home/.rift-launchctl.retried" ]]; then
+        if [[ "$mode" == transient && ! -e "$home/.rift-launchctl.retried" ]]; then
             : > "$home/.rift-launchctl.retried"
             echo 'Bootstrap failed: 5: Input/output error' >&2
             exit 5
         fi
-        if [[ "${RIFT_TEST_LAUNCH_MODE:-}" == reject ]]; then
+        if [[ "$mode" == reject ]]; then
             echo 'Bootstrap failed: permission denied' >&2
             exit 1
         fi
         plist="${3:-}"
+        if [[ "$mode" == reject-new && -n "$plist" && -f "$plist" ]]; then
+            program="$(plutil -extract ProgramArguments.0 raw "$plist" 2>/dev/null || true)"
+            if [[ "$program" != "${RIFT_TEST_LEGACY_PROGRAM:-}" ]]; then
+                echo 'Bootstrap failed: permission denied for new agent' >&2
+                exit 1
+            fi
+        fi
         if [[ -n "$plist" && -f "$plist" ]]; then
             cp "$plist" "$home/.rift-agent-loaded-plist" 2>/dev/null || true
             program="$(plutil -extract ProgramArguments.0 raw "$plist" 2>/dev/null || true)"
@@ -60,6 +74,27 @@ case "${1:-}" in
         rm -f "$home/.rift-agent-loaded" "$home/.rift-agent-loaded-plist"
         ;;
     kickstart)
+        if [[ "$mode" == hold-attach && ! -e "$home/.rift-attach-started" ]]; then
+            : > "$home/.rift-attach-started"
+            waited=0
+            while (( waited < 200 )) && [[ ! -e "$home/.rift-attach-release" ]]; do
+                sleep 0.05
+                waited=$((waited + 1))
+            done
+            if [[ ! -e "$home/.rift-attach-release" ]]; then
+                echo 'Kickstart failed: timed out waiting for attach release' >&2
+                exit 1
+            fi
+        fi
+        if [[ "$mode" == reject-kickstart-once && ! -e "$home/.rift-kickstart-retried" ]]; then
+            : > "$home/.rift-kickstart-retried"
+            echo 'Kickstart failed: 1: Operation not permitted' >&2
+            exit 1
+        fi
+        if [[ "$mode" == reject-kickstart ]]; then
+            echo 'Kickstart failed: permission denied' >&2
+            exit 1
+        fi
         if [[ -f "$home/.rift-agent-loaded-plist" ]]; then
             program="$(plutil -extract ProgramArguments.0 raw "$home/.rift-agent-loaded-plist" 2>/dev/null || true)"
             if [[ -n "$program" && -x "$program" ]]; then
@@ -148,6 +183,30 @@ cdhash_of() {
     /usr/bin/codesign -dv --verbose=4 "$1" 2>&1 | sed -n 's/^CDHash=//p'
 }
 
+swap_source="$repo/rift-app/swap.c"
+if [[ ! -f "$swap_source" ]]; then
+    # Temporary fixture fallback until rift-app/swap.c is integrated from the core change.
+    swap_source="$test_dir/fixtures/swap.c"
+    cat > "$swap_source" <<'C'
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stdio.h>
+
+int main(int argc, char **argv) {
+    if (argc != 3) {
+        fprintf(stderr, "usage: %s A B\n", argv[0]);
+        return 2;
+    }
+    if (renamex_np(argv[1], argv[2], RENAME_SWAP) != 0) {
+        fprintf(stderr, "rift-swap: %s\n", strerror(errno));
+        return 1;
+    }
+    return 0;
+}
+C
+fi
+
 make_app_fixture() {
     local name="$1" revision="$2"
     local bundle_id="${3:-local.rift-fork}"
@@ -177,6 +236,7 @@ int main(int argc, char **argv) {
 C
     /usr/bin/clang -arch "$arch" -o "$app/Contents/MacOS/rift" "$fixture/main.c"
     cp "$app/Contents/MacOS/rift" "$app/Contents/MacOS/rift-cli"
+    /usr/bin/clang -O2 -Wall -Wextra -arch arm64 -o "$app/Contents/MacOS/rift-swap" "$swap_source"
     cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -190,6 +250,8 @@ C
 </dict>
 </plist>
 PLIST
+    /usr/bin/codesign --force --sign - --identifier local.rift-fork.swap \
+        "$app/Contents/MacOS/rift-swap" >/dev/null 2>&1
     /usr/bin/codesign --force --sign - --identifier local.rift-fork.cli \
         "$app/Contents/MacOS/rift-cli" >/dev/null 2>&1
     /usr/bin/codesign --force --sign - --identifier local.rift-fork \
@@ -202,6 +264,7 @@ PLIST
     cdhash_of "$app" > "$fixture/app.cdhash"
     cdhash_of "$app/Contents/MacOS/rift" > "$fixture/daemon.cdhash"
     cdhash_of "$app/Contents/MacOS/rift-cli" > "$fixture/cli.cdhash"
+    cdhash_of "$app/Contents/MacOS/rift-swap" > "$fixture/swap.cdhash"
 }
 
 make_broken_copy() {
@@ -210,12 +273,44 @@ make_broken_copy() {
     rm -rf "$fixture"
     mkdir -p "$fixture"
     cp -R "$source/Rift Fork.app" "$fixture/Rift Fork.app"
+    cp "$source/app.cdhash" "$source/daemon.cdhash" "$source/cli.cdhash" \
+        "$source/swap.cdhash" "$fixture/"
+}
+
+make_failing_swap_fixture() {
+    local name="$1" source="$2"
+    local fixture="$test_dir/fixtures/$name"
+    local app="$fixture/Rift Fork.app"
+    rm -rf "$fixture"
+    mkdir -p "$fixture"
+    cp -R "$source/Rift Fork.app" "$app"
     cp "$source/app.cdhash" "$source/daemon.cdhash" "$source/cli.cdhash" "$fixture/"
+    cat > "$fixture/failing-swap.c" <<'C'
+#include <stdio.h>
+int main(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    fprintf(stderr, "rift-swap: simulated failure\n");
+    return 1;
+}
+C
+    /usr/bin/clang -O2 -Wall -Wextra -arch arm64 \
+        -o "$app/Contents/MacOS/rift-swap" "$fixture/failing-swap.c"
+    /usr/bin/codesign --force --sign - --identifier local.rift-fork.swap \
+        "$app/Contents/MacOS/rift-swap" >/dev/null 2>&1
+    /usr/bin/codesign --force --sign - --identifier local.rift-fork \
+        "$app" >/dev/null 2>&1
+    /usr/bin/codesign --verify --deep --strict "$app" >/dev/null 2>&1 ||
+        fail "fixture $name is not a valid signed app"
+    cdhash_of "$app" > "$fixture/app.cdhash"
+    cdhash_of "$app/Contents/MacOS/rift-swap" > "$fixture/swap.cdhash"
 }
 
 make_app_fixture first "$first_revision"
 make_app_fixture second "$second_revision"
 make_app_fixture third "$third_revision"
+make_app_fixture first_alt "$first_revision" local.rift-fork \
+    "rift 0.8.3+${first_revision:0:12}" "rift-cli 0.8.3+${first_revision:0:12}"
 make_app_fixture wrong_bundle "$first_revision" com.example.not-rift
 make_app_fixture dirty "$first_revision" local.rift-fork \
     "rift 0.8.2+${first_revision:0:12}.dirty" "rift-cli 0.8.2+${first_revision:0:12}.dirty"
@@ -230,6 +325,7 @@ make_app_fixture wrong_arch "$first_revision" local.rift-fork '' '' x86_64
 first="$test_dir/fixtures/first"
 second="$test_dir/fixtures/second"
 third="$test_dir/fixtures/third"
+first_alt="$test_dir/fixtures/first_alt"
 wrong_bundle="$test_dir/fixtures/wrong_bundle"
 dirty="$test_dir/fixtures/dirty"
 extra="$test_dir/fixtures/extra"
@@ -237,13 +333,8 @@ mismatch="$test_dir/fixtures/mismatch"
 wrong_binary_revision="$test_dir/fixtures/wrong_binary_revision"
 wrong_arch="$test_dir/fixtures/wrong_arch"
 
-make_broken_copy mutated "$first"
-printf 'x' >> "$test_dir/fixtures/mutated/Rift Fork.app/Contents/MacOS/rift"
-mutated="$test_dir/fixtures/mutated"
-
-make_broken_copy missing_cli "$first"
-rm -f "$test_dir/fixtures/missing_cli/Rift Fork.app/Contents/MacOS/rift-cli"
-missing_cli="$test_dir/fixtures/missing_cli"
+make_failing_swap_fixture failing_swap "$third"
+failing_swap="$test_dir/fixtures/failing_swap"
 
 make_release() {
     local root="$1" fixture="$2" revision="$3"
@@ -279,13 +370,20 @@ happy_releases="$test_dir/releases/happy"
 make_release "$happy_releases" "$first" "$first_revision"
 make_release "$happy_releases" "$second" "$second_revision"
 make_release "$happy_releases" "$third" "$third_revision"
+alt_releases="$test_dir/releases/alt"
+make_release "$alt_releases" "$first_alt" "$first_revision"
 pin_first="$test_dir/pins/first.pin"
 pin_second="$test_dir/pins/second.pin"
 pin_third="$test_dir/pins/third.pin"
+pin_first_alt="$test_dir/pins/first-alt.pin"
 write_release_pin "$pin_first" "$happy_releases" "$first_revision"
 write_release_pin "$pin_second" "$happy_releases" "$second_revision"
 write_release_pin "$pin_third" "$happy_releases" "$third_revision"
+write_release_pin "$pin_first_alt" "$alt_releases" "$first_revision"
+first_sha="$(cat "$happy_releases/build-${first_revision:0:12}/archive.sha")"
+first_alt_sha="$(cat "$alt_releases/build-${first_revision:0:12}/archive.sha")"
 third_sha="$(cat "$happy_releases/build-${third_revision:0:12}/archive.sha")"
+[[ "$first_sha" != "$first_alt_sha" ]] || fail 'same-revision fixtures produced identical release archives'
 
 make_fake_repo() {
     local name="$1" revision="$2"
@@ -360,6 +458,7 @@ run_install() {
     local releases="${TEST_RELEASES:-$happy_releases}"
     local curl_mode="${CURL_MODE:-}"
     local launch_mode="${LAUNCH_MODE:-}"
+    local launch_legacy_program="${LAUNCH_LEGACY_PROGRAM:-}"
     local force_install="${FORCE_INSTALL:-}"
     local dry_run="${DRY_RUN:-}"
     local -a env_args
@@ -378,19 +477,22 @@ run_install() {
             "RIFT_APP_REQUIREMENT=$(fixture_requirement app "$requirements")"
             "RIFT_DAEMON_REQUIREMENT=$(fixture_requirement daemon "$requirements")"
             "RIFT_CLI_REQUIREMENT=$(fixture_requirement cli "$requirements")"
+            "RIFT_SWAP_REQUIREMENT=$(fixture_requirement swap "$requirements")"
         )
     fi
     [[ -z "$app_source" ]] || env_args+=("RIFT_APP_SOURCE=$app_source")
     [[ -z "$source_revision" ]] || env_args+=("RIFT_SOURCE_REVISION=$source_revision")
     [[ -z "$curl_mode" ]] || env_args+=("RIFT_TEST_CURL_MODE=$curl_mode")
     [[ -z "$launch_mode" ]] || env_args+=("RIFT_TEST_LAUNCH_MODE=$launch_mode")
+    [[ -z "$launch_legacy_program" ]] || env_args+=("RIFT_TEST_LEGACY_PROGRAM=$launch_legacy_program")
     [[ -z "$force_install" ]] || env_args+=("RIFT_FORCE_INSTALL=$force_install")
     [[ -z "$dry_run" ]] || env_args+=("RIFT_INSTALL_DRY_RUN=$dry_run")
 
     (
         unset RIFT_APP_REQUIREMENT RIFT_DAEMON_REQUIREMENT RIFT_CLI_REQUIREMENT \
-            RIFT_APP_SOURCE RIFT_SOURCE_REVISION RIFT_FORCE_INSTALL \
-            RIFT_INSTALL_DRY_RUN RIFT_TEST_CURL_MODE RIFT_TEST_LAUNCH_MODE
+            RIFT_SWAP_REQUIREMENT RIFT_APP_SOURCE RIFT_SOURCE_REVISION \
+            RIFT_FORCE_INSTALL RIFT_INSTALL_DRY_RUN RIFT_TEST_CURL_MODE \
+            RIFT_TEST_LAUNCH_MODE RIFT_TEST_LEGACY_PROGRAM
         cd "$test_dir"
         exec env "${env_args[@]}" "$installer" "$@"
     )
@@ -403,6 +505,7 @@ account_launch_log() { printf '%s\n' "$test_dir/accounts/$1/.rift-launchctl.log"
 account_curl_log() { printf '%s\n' "$test_dir/accounts/$1/.rift-curl.log"; }
 account_sudo_log() { printf '%s\n' "$test_dir/accounts/$1/.rift-sudo.log"; }
 account_started_log() { printf '%s\n' "$test_dir/accounts/$1/.rift-started.log"; }
+account_restart_marker() { printf '%s\n' "$test_dir/accounts/$1/Library/Application Support/Rift Fork/restart-required"; }
 
 plist_raw() {
     /usr/bin/plutil -extract "$2" raw "$1"
@@ -423,6 +526,19 @@ file_digest() {
     shasum -a 256 "$path" | awk '{print $1}'
 }
 
+path_state() {
+    local path="$1"
+    if [[ -L "$path" ]]; then
+        printf 'link:%s\n' "$(readlink "$path")"
+    elif [[ -d "$path" ]]; then
+        printf 'dir:%s\n' "$(stat -f '%Lp' "$path")"
+    elif [[ -f "$path" ]]; then
+        printf 'file:%s:%s\n' "$(stat -f '%Lp' "$path")" "$(shasum -a 256 "$path" | awk '{print $1}')"
+    else
+        printf 'absent\n'
+    fi
+}
+
 tree_digest() {
     local dir="$1"
     if [[ ! -e "$dir" ]]; then
@@ -431,11 +547,76 @@ tree_digest() {
     fi
     (
         cd "$dir"
-        find . -type f -print | LC_ALL=C sort | while IFS= read -r file; do
-            printf '%s ' "$file"
-            shasum -a 256 "$file" | awk '{print $1}'
+        find . -print | LC_ALL=C sort | while IFS= read -r path; do
+            if [[ -L "$path" ]]; then
+                printf 'L %s -> %s\n' "$path" "$(readlink "$path")"
+            elif [[ -d "$path" ]]; then
+                printf 'D %s %s\n' "$path" "$(stat -f '%Lp' "$path")"
+            elif [[ -f "$path" ]]; then
+                printf 'F %s %s %s\n' "$path" "$(stat -f '%Lp' "$path")" \
+                    "$(shasum -a 256 "$path" | awk '{print $1}')"
+            fi
         done
     ) | shasum -a 256 | awk '{print $1}'
+}
+
+check_provenance() {
+    local description="$1" path="$2" expected_revision="$3"
+    local expected_source="$4" expected_pin="$5"
+    local line count=0 seen_revision=0 seen_source=0 seen_pin=0
+    local revision="" provenance_source="" pin=""
+    if [[ ! -f "$path" || -L "$path" ]]; then
+        fail "$description: missing provenance file $path"
+    fi
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        count=$((count + 1))
+        case "$line" in
+            REVISION=*)
+                seen_revision=$((seen_revision + 1))
+                revision="${line#REVISION=}"
+                ;;
+            SOURCE=*)
+                seen_source=$((seen_source + 1))
+                provenance_source="${line#SOURCE=}"
+                ;;
+            PIN_SHA256=*)
+                seen_pin=$((seen_pin + 1))
+                pin="${line#PIN_SHA256=}"
+                ;;
+            *)
+                fail "$description: unexpected provenance line in $path: $line"
+                ;;
+        esac
+    done < "$path"
+    if (( count != 3 || seen_revision != 1 || seen_source != 1 || seen_pin != 1 )); then
+        fail "$description: malformed provenance in $path"
+    fi
+    if [[ "$revision" != "$expected_revision" || "$provenance_source" != "$expected_source" || "$pin" != "$expected_pin" ]]; then
+        cat "$path" >&2
+        fail "$description: provenance mismatch in $path (expected REVISION=$expected_revision SOURCE=$expected_source PIN_SHA256=$expected_pin)"
+    fi
+    pass "$description"
+}
+
+assert_no_leftovers() {
+    local apps="$1" description="$2" leftovers
+    leftovers="$(find "$apps" -mindepth 1 -maxdepth 1 \
+        ! -name 'Rift Fork.app' \
+        ! -name '.Rift Fork.app.previous' \
+        ! -name '.Rift Fork.app.legacy' \
+        ! -name '.Rift Fork.app.lock' \
+        ! -name '.Rift Fork.app.release' \
+        ! -name '.Rift Fork.app.previous.release' -print)"
+    if [[ -n "$leftovers" ]]; then
+        printf '%s\n' "$leftovers" >&2
+        fail "$description left staging or recovery files behind"
+    fi
+    pass "$description leaves no staging or recovery leftovers"
+}
+
+lock_is_free() {
+    local lock="$1"
+    /usr/bin/perl -e 'use Fcntl qw(:flock); open(my $fh, "+<", $ARGV[0]) or exit 2; exit(flock($fh, LOCK_EX | LOCK_NB) ? 0 : 1);' "$lock"
 }
 
 log_line_count() {
@@ -517,16 +698,28 @@ check_wrapper_runs() {
 baseline_app=""
 baseline_backup=""
 baseline_legacy=""
+baseline_app_release=""
+baseline_backup_release=""
 baseline_work_agent=""
 baseline_albert_agent=""
+baseline_work_wrapper=""
+baseline_work_cli=""
+baseline_albert_wrapper=""
+baseline_albert_cli=""
 baseline_work_restarts=""
 
 capture_baseline() {
     baseline_app="$(tree_digest "$main_app")"
     baseline_backup="$(tree_digest "$main_backup")"
     baseline_legacy="$(tree_digest "$main_legacy")"
-    baseline_work_agent="$(file_digest "$(account_agent work)")"
-    baseline_albert_agent="$(file_digest "$(account_agent albert)")"
+    baseline_app_release="$(path_state "$main_release")"
+    baseline_backup_release="$(path_state "$main_backup_release")"
+    baseline_work_agent="$(path_state "$(account_agent work)")"
+    baseline_albert_agent="$(path_state "$(account_agent albert)")"
+    baseline_work_wrapper="$(path_state "$(account_bin work)/rift")"
+    baseline_work_cli="$(path_state "$(account_bin work)/rift-cli")"
+    baseline_albert_wrapper="$(path_state "$(account_bin albert)/rift")"
+    baseline_albert_cli="$(path_state "$(account_bin albert)/rift-cli")"
     baseline_work_restarts="$(restart_count "$(account_launch_log work)")"
 }
 
@@ -538,13 +731,25 @@ assert_baseline_intact() {
         fail "$description changed the hidden backup"
     [[ "$(tree_digest "$main_legacy")" == "$baseline_legacy" ]] ||
         fail "$description changed the legacy recovery path"
-    [[ "$(file_digest "$(account_agent work)")" == "$baseline_work_agent" ]] ||
+    [[ "$(path_state "$main_release")" == "$baseline_app_release" ]] ||
+        fail "$description changed the installed app provenance"
+    [[ "$(path_state "$main_backup_release")" == "$baseline_backup_release" ]] ||
+        fail "$description changed the backup provenance"
+    [[ "$(path_state "$(account_agent work)")" == "$baseline_work_agent" ]] ||
         fail "$description changed the work LaunchAgent"
-    [[ "$(file_digest "$(account_agent albert)")" == "$baseline_albert_agent" ]] ||
+    [[ "$(path_state "$(account_agent albert)")" == "$baseline_albert_agent" ]] ||
         fail "$description changed the albert LaunchAgent"
+    [[ "$(path_state "$(account_bin work)/rift")" == "$baseline_work_wrapper" ]] ||
+        fail "$description changed the work rift wrapper"
+    [[ "$(path_state "$(account_bin work)/rift-cli")" == "$baseline_work_cli" ]] ||
+        fail "$description changed the work CLI link"
+    [[ "$(path_state "$(account_bin albert)/rift")" == "$baseline_albert_wrapper" ]] ||
+        fail "$description changed the albert rift wrapper"
+    [[ "$(path_state "$(account_bin albert)/rift-cli")" == "$baseline_albert_cli" ]] ||
+        fail "$description changed the albert CLI link"
     [[ "$(restart_count "$(account_launch_log work)")" == "$baseline_work_restarts" ]] ||
         fail "$description restarted the work LaunchAgent"
-    pass "$description leaves the installed app, backup, and agents intact"
+    pass "$description leaves the installed app, backup, provenance, wrappers, links, and agents intact"
 }
 
 # Negative default policy: the pinned requirements in signing.env reject an ad hoc app.
@@ -559,7 +764,10 @@ pass 'default signing policy rejects an ad hoc fixture'
 check 'ad hoc fixture rejection leaves no installed app' test ! -e "$default_policy_apps/Rift Fork.app"
 check 'ad hoc fixture rejection leaves no backup' test ! -e "$default_policy_apps/.Rift Fork.app.previous"
 check 'ad hoc fixture rejection leaves no legacy app' test ! -e "$default_policy_apps/.Rift Fork.app.legacy"
+check 'ad hoc fixture rejection leaves no app provenance' test ! -e "$default_policy_apps/.Rift Fork.app.release"
+check 'ad hoc fixture rejection leaves no backup provenance' test ! -e "$default_policy_apps/.Rift Fork.app.previous.release"
 check 'ad hoc fixture rejection does not attach the account' test ! -e "$(account_agent default-policy)"
+assert_no_leftovers "$default_policy_apps" 'ad hoc fixture rejection'
 check_no_sudo 'ad hoc fixture rejection' default-policy
 
 # First install from a pinned release, then attach the first account.
@@ -572,6 +780,8 @@ check 'first install pins the app revision' test "$(app_revision "$main_app")" =
 check 'first install installs a valid signed app' /usr/bin/codesign --verify --deep --strict "$main_app"
 check 'first install leaves no backup' test ! -e "$main_backup"
 check 'first install leaves no legacy recovery app' test ! -e "$main_legacy"
+check 'first install leaves no backup provenance' test ! -e "$main_backup_release"
+check_provenance 'first install writes release provenance' "$main_release" "$first_revision" release "$first_sha"
 grep -Fq "https://example.test/owner/rift/releases/download/build-${first_revision:0:12}/$asset" \
     "$(account_curl_log work)" || fail 'first install did not download the pinned release archive'
 pass 'first install downloads the pinned release archive'
@@ -605,6 +815,7 @@ for account in work albert; do
     curl_before="$(log_line_count "$(account_curl_log "$account")")"
     restart_before="$(restart_count "$(account_launch_log "$account")")"
     app_before="$(tree_digest "$main_app")"
+    provenance_before="$(path_state "$main_release")"
     REQ_FIXTURE="$first" APPS_DIR="$main_apps" INSTALLER="$repo_first" \
         RELEASE_PIN="$pin_first" TEST_RELEASES="$happy_releases" \
         run_install "$account" || fail "idempotent repeat failed for $account"
@@ -612,12 +823,15 @@ for account in work albert; do
     check "idempotent repeat does not restart the $account agent" test "$(restart_count "$(account_launch_log "$account")")" = "$restart_before"
     check "idempotent repeat does not download for $account" test "$(log_line_count "$(account_curl_log "$account")")" = "$curl_before"
     check "idempotent repeat preserves the installed app for $account" test "$(tree_digest "$main_app")" = "$app_before"
+    check "idempotent repeat preserves provenance for $account" test "$(path_state "$main_release")" = "$provenance_before"
 done
 check 'idempotent repeat leaves no backup' test ! -e "$main_backup"
 check 'idempotent repeat leaves no legacy app' test ! -e "$main_legacy"
+check 'idempotent repeat leaves no backup provenance' test ! -e "$main_backup_release"
 
 # Attach-only does not download or use admin privileges and leaves the shared app alone.
 app_digest_before="$(tree_digest "$main_app")"
+provenance_before="$(path_state "$main_release")"
 REQ_FIXTURE="$first" APPS_DIR="$main_apps" INSTALLER="$repo_first" \
     RELEASE_PIN="$test_dir/missing.pin" TEST_RELEASES="$happy_releases" \
     CURL_MODE=offline run_install attach-only --attach || fail 'attach-only failed'
@@ -625,7 +839,9 @@ check_agent_attached 'attach-only configures its account' attach-only "$main_app
 check 'attach-only does not download or contact the network' test "$(log_line_count "$(account_curl_log attach-only)")" = 0
 check_no_sudo 'attach-only' attach-only
 check 'attach-only leaves the installed app unchanged' test "$(tree_digest "$main_app")" = "$app_digest_before"
+check 'attach-only leaves the app provenance unchanged' test "$(path_state "$main_release")" = "$provenance_before"
 check 'attach-only leaves the backup absent' test ! -e "$main_backup"
+check 'attach-only leaves the backup provenance absent' test ! -e "$main_backup_release"
 
 missing_apps="$test_dir/attach-missing-apps"
 mkdir -p "$missing_apps"
@@ -642,10 +858,13 @@ check 'failed attach-only does not attach the account' test ! -e "$(account_agen
 
 # Dry-run verifies the local source without mutating shared or per-account state.
 app_before="$(tree_digest "$main_app")"
+provenance_before="$(path_state "$main_release")"
 DRY_RUN=1 APP_SOURCE="$second/Rift Fork.app" SOURCE_REV="$second_revision" \
     REQ_FIXTURE="$first:$second" APPS_DIR="$main_apps" INSTALLER="$repo_first" \
     CURL_MODE=offline run_install dry-run --update || fail 'dry-run failed'
 check 'dry-run leaves the installed app unchanged' test "$(tree_digest "$main_app")" = "$app_before"
+check 'dry-run leaves the app provenance unchanged' test "$(path_state "$main_release")" = "$provenance_before"
+check 'dry-run leaves the backup provenance absent' test ! -e "$main_backup_release"
 check 'dry-run leaves no backup' test ! -e "$main_backup"
 check 'dry-run leaves no legacy app' test ! -e "$main_legacy"
 check 'dry-run does not create an agent' test ! -e "$(account_agent dry-run)"
@@ -666,6 +885,8 @@ check 'update installs the new app revision' test "$(app_revision "$main_app")" 
 check 'update installs a valid signed app' /usr/bin/codesign --verify --deep --strict "$main_app"
 check 'update retains the previous app as hidden backup' test "$(app_revision "$main_backup")" = "$first_revision"
 check 'update backup is a valid signed app' /usr/bin/codesign --verify --deep --strict "$main_backup"
+check_provenance 'update writes local provenance for the new app' "$main_release" "$second_revision" local -
+check_provenance 'update moves the prior release provenance to the backup' "$main_backup_release" "$first_revision" release "$first_sha"
 check 'update leaves the current LaunchAgent definition unchanged' cmp -s "$test_dir/work-agent.before-update.plist" "$(account_agent work)"
 check 'update leaves the other account LaunchAgent untouched' test "$(file_digest "$(account_agent albert)")" = "$albert_agent_before"
 check 'update does not touch the other account launchd' test "$(log_line_count "$(account_launch_log albert)")" = "$albert_launch_before"
@@ -685,6 +906,8 @@ check 'rollback restores the previous app revision' test "$(app_revision "$main_
 check 'rollback keeps the newer app as backup' test "$(app_revision "$main_backup")" = "$second_revision"
 check 'rollback leaves both apps signed' /usr/bin/codesign --verify --deep --strict "$main_app"
 check 'rollback leaves the backup signed' /usr/bin/codesign --verify --deep --strict "$main_backup"
+check_provenance 'rollback swaps release provenance into the app' "$main_release" "$first_revision" release "$first_sha"
+check_provenance 'rollback swaps local provenance into the backup' "$main_backup_release" "$second_revision" local -
 check 'rollback leaves the other account LaunchAgent untouched' test "$(file_digest "$(account_agent albert)")" = "$albert_agent_before"
 tail -n "+$((rollback_launch_before + 1))" "$(account_launch_log work)" | grep -Eq '^(bootout|bootstrap|kickstart) ' ||
     fail 'rollback did not restart the current agent'
@@ -711,6 +934,8 @@ APP_SOURCE="$second/Rift Fork.app" SOURCE_REV="$second_revision" \
     CURL_MODE=offline run_install work --update || fail 'roll-forward update failed'
 check 'roll-forward update restores the newer app' test "$(app_revision "$main_app")" = "$second_revision"
 check 'roll-forward update keeps the older app as backup' test "$(app_revision "$main_backup")" = "$first_revision"
+check_provenance 'roll-forward writes local provenance for the new app' "$main_release" "$second_revision" local -
+check_provenance 'roll-forward moves release provenance to the backup' "$main_backup_release" "$first_revision" release "$first_sha"
 
 # Legacy invalid app is moved to hidden recovery, not silently deleted, and the old agent is backed up.
 legacy_apps="$test_dir/legacy-apps"
@@ -733,6 +958,8 @@ check 'legacy migration installs the valid pinned app' test "$(app_revision "$le
 check 'legacy migration verifies the installed app' /usr/bin/codesign --verify --deep --strict "$legacy_apps/Rift Fork.app"
 check 'legacy migration preserves the invalid app at the hidden legacy path' test -f "$legacy_apps/.Rift Fork.app.legacy/Contents/legacy-marker"
 check 'legacy migration does not treat the invalid app as backup' test ! -e "$legacy_apps/.Rift Fork.app.previous"
+check_provenance 'legacy migration writes local provenance' "$legacy_apps/.Rift Fork.app.release" "$first_revision" local -
+check 'legacy migration leaves no backup provenance' test ! -e "$legacy_apps/.Rift Fork.app.previous.release"
 check_agent_attached 'legacy migration attaches the account' legacy-user "$legacy_apps/Rift Fork.app"
 check 'legacy migration preserves the previous agent plist' cmp -s "$test_dir/legacy-agent.previous" "$legacy_home/Library/LaunchAgents/git.acsandmann.rift.plist.previous"
 check_no_sudo 'legacy migration' legacy-user
@@ -749,6 +976,8 @@ expect_local_failure() {
         fail "$description unexpectedly succeeded"
     fi
     assert_baseline_intact "$description"
+    assert_no_leftovers "$main_apps" "$description"
+    check "$description releases the install lock" lock_is_free "$main_apps/.Rift Fork.app.lock"
 }
 
 expect_local_failure 'ad hoc app under the default pinned policy' "$first" "$first_revision" NONE
@@ -762,6 +991,11 @@ expect_local_failure 'app built for the wrong architecture' "$wrong_arch" "$firs
 expect_local_failure 'app whose binary was modified after signing' "$mutated" "$first_revision" "$second:$first"
 expect_local_failure 'app missing its CLI binary' "$missing_cli" "$first_revision" "$second:$first"
 expect_local_failure 'app that does not satisfy the pinned requirements' "$first" "$first_revision" "$second"
+expect_local_failure 'app whose swap helper fails' "$failing_swap" "$third_revision" "$second:$first:$failing_swap"
+check 'failed swap keeps the current app revision' test "$(app_revision "$main_app")" = "$second_revision"
+check 'failed swap keeps the previous backup revision' test "$(app_revision "$main_backup")" = "$first_revision"
+check_provenance 'failed swap keeps current app provenance' "$main_release" "$second_revision" local -
+check_provenance 'failed swap keeps backup provenance' "$main_backup_release" "$first_revision" release "$first_sha"
 
 expect_remote_failure() {
     local description="$1" releases="$2" pin="$3" curl_mode="${4:-}"
@@ -789,7 +1023,12 @@ printf 'REVISION=%s\nSHA256=%s\n' "$first_revision" "$third_sha" > "$test_dir/pi
 printf 'REVISION=%s\nSHA256=not-a-checksum\n' "$third_revision" > "$test_dir/pins/bad-checksum-format.pin"
 printf 'REVISION=%s\nSHA256=%s\n' "$third_revision" "${third_sha%?}" > "$test_dir/pins/short-checksum.pin"
 printf 'REVISION=%s\nSHA256=%064d\n' "$third_revision" 0 > "$test_dir/pins/wrong-checksum.pin"
-for pin_name in empty missing-sha missing-revision bad-revision-format revision-mismatch bad-checksum-format short-checksum wrong-checksum; do
+printf 'REVISION=\nREVISION=%s\nSHA256=%s\n' "$third_revision" "$third_sha" > "$test_dir/pins/duplicate-revision-empty.pin"
+printf 'REVISION=%s\nREVISION=%s\nSHA256=%s\n' "$third_revision" "$third_revision" "$third_sha" > "$test_dir/pins/duplicate-revision.pin"
+printf 'REVISION=%s\nSHA256=\nSHA256=%s\n' "$third_revision" "$third_sha" > "$test_dir/pins/duplicate-sha-empty.pin"
+printf 'REVISION=%s\nSHA256=%s\nSHA256=%s\n' "$third_revision" "$third_sha" "$third_sha" > "$test_dir/pins/duplicate-sha.pin"
+for pin_name in empty missing-sha missing-revision bad-revision-format revision-mismatch bad-checksum-format short-checksum wrong-checksum \
+    duplicate-revision-empty duplicate-revision duplicate-sha-empty duplicate-sha; do
     expect_remote_failure "remote install with invalid pin $pin_name" \
         "$happy_releases" "$test_dir/pins/$pin_name.pin"
 done
@@ -830,6 +1069,334 @@ mkdir -p "$missing_asset_root/$third_release_dir_name"
 write_pin "$test_dir/pins/missing-asset.pin" "$third_revision" "$third_sha"
 expect_remote_failure 'remote install when the release archive is missing' \
     "$missing_asset_root" "$test_dir/pins/missing-asset.pin"
+
+# Provenance distinguishes locally built and released payloads with the same revision.
+provenance_apps="$test_dir/provenance-apps"
+mkdir -p "$provenance_apps"
+first_tree="$(tree_digest "$first/Rift Fork.app")"
+first_alt_tree="$(tree_digest "$first_alt/Rift Fork.app")"
+if [[ "$first_tree" == "$first_alt_tree" ]]; then
+    fail 'same-revision fixture payloads are identical'
+fi
+pass 'same-revision fixtures have different signed payloads'
+
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$provenance_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install provenance-local --update || fail 'local provenance install failed'
+check_provenance 'local install writes local provenance' \
+    "$provenance_apps/.Rift Fork.app.release" "$first_revision" local -
+check 'local install payload matches the local fixture' \
+    test "$(tree_digest "$provenance_apps/Rift Fork.app")" = "$first_tree"
+
+REQ_FIXTURE="$first:$first_alt" APPS_DIR="$provenance_apps" INSTALLER="$repo_first" \
+    RELEASE_PIN="$pin_first_alt" TEST_RELEASES="$alt_releases" \
+    run_install provenance-local --update || fail 'remote same-revision install over local provenance failed'
+check 'remote install over local provenance replaces the same-revision payload' \
+    test "$(tree_digest "$provenance_apps/Rift Fork.app")" = "$first_alt_tree"
+check_provenance 'remote install over local provenance writes release provenance' \
+    "$provenance_apps/.Rift Fork.app.release" "$first_revision" release "$first_alt_sha"
+check_provenance 'remote install moves local provenance to the backup' \
+    "$provenance_apps/.Rift Fork.app.previous.release" "$first_revision" local -
+grep -Fq "https://example.test/owner/rift/releases/download/build-${first_revision:0:12}/$asset" \
+    "$(account_curl_log provenance-local)" || fail 'remote same-revision install did not download the pinned release'
+pass 'remote same-revision install downloads the pin-selected release instead of skipping a local build'
+
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first:$first_alt" APPS_DIR="$provenance_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install provenance-local --update || fail 'local same-revision install over release provenance failed'
+check 'local install over release provenance replaces the payload' \
+    test "$(tree_digest "$provenance_apps/Rift Fork.app")" = "$first_tree"
+check_provenance 'local install over release provenance writes local provenance' \
+    "$provenance_apps/.Rift Fork.app.release" "$first_revision" local -
+check_provenance 'local install moves release provenance to the backup' \
+    "$provenance_apps/.Rift Fork.app.previous.release" "$first_revision" release "$first_alt_sha"
+
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first:$first_alt" APPS_DIR="$provenance_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install provenance-local --update || fail 'matching local provenance repeat failed'
+check_provenance 'matching local provenance repeat keeps backup provenance' \
+    "$provenance_apps/.Rift Fork.app.previous.release" "$first_revision" release "$first_alt_sha"
+
+FORCE_INSTALL=1 APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first:$first_alt" APPS_DIR="$provenance_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install provenance-local --update || fail 'forced local install failed'
+check_provenance 'forced local install rewrites app provenance' \
+    "$provenance_apps/.Rift Fork.app.release" "$first_revision" local -
+check_provenance 'forced local install moves the previous local app to backup' \
+    "$provenance_apps/.Rift Fork.app.previous.release" "$first_revision" local -
+
+provenance2_apps="$test_dir/provenance-two-apps"
+mkdir -p "$provenance2_apps"
+REQ_FIXTURE="$first" APPS_DIR="$provenance2_apps" INSTALLER="$repo_first" \
+    RELEASE_PIN="$pin_first" TEST_RELEASES="$happy_releases" \
+    run_install provenance-two --update || fail 'first same-revision release install failed'
+check_provenance 'first same-revision release writes provenance' \
+    "$provenance2_apps/.Rift Fork.app.release" "$first_revision" release "$first_sha"
+provenance_curl_before="$(log_line_count "$(account_curl_log provenance-two)")"
+
+REQ_FIXTURE="$first:$first_alt" APPS_DIR="$provenance2_apps" INSTALLER="$repo_first" \
+    RELEASE_PIN="$pin_first_alt" TEST_RELEASES="$alt_releases" \
+    run_install provenance-two --update || fail 'second same-revision release install failed'
+check 'second same-revision release replaces the payload instead of skipping' \
+    test "$(tree_digest "$provenance2_apps/Rift Fork.app")" = "$first_alt_tree"
+check_provenance 'second same-revision release updates provenance to the new pin' \
+    "$provenance2_apps/.Rift Fork.app.release" "$first_revision" release "$first_alt_sha"
+check_provenance 'second same-revision release moves the first release provenance to backup' \
+    "$provenance2_apps/.Rift Fork.app.previous.release" "$first_revision" release "$first_sha"
+check 'second same-revision release downloads instead of skipping' \
+    test "$(log_line_count "$(account_curl_log provenance-two)")" -gt "$provenance_curl_before"
+
+provenance_curl_before="$(log_line_count "$(account_curl_log provenance-two)")"
+REQ_FIXTURE="$first:$first_alt" APPS_DIR="$provenance2_apps" INSTALLER="$repo_first" \
+    RELEASE_PIN="$pin_first_alt" TEST_RELEASES="$alt_releases" \
+    run_install provenance-two --update || fail 'matching-provenance repeat failed'
+check 'matching release provenance repeat skips the download' \
+    test "$(log_line_count "$(account_curl_log provenance-two)")" = "$provenance_curl_before"
+check_provenance 'matching release provenance repeat keeps provenance' \
+    "$provenance2_apps/.Rift Fork.app.release" "$first_revision" release "$first_alt_sha"
+
+rm -f -- "$provenance2_apps/.Rift Fork.app.release"
+REQ_FIXTURE="$first:$first_alt" APPS_DIR="$provenance2_apps" INSTALLER="$repo_first" \
+    RELEASE_PIN="$pin_first_alt" TEST_RELEASES="$alt_releases" \
+    run_install provenance-two --update || fail 'missing-provenance reinstall failed'
+check 'missing release provenance forces a download even for the same revision' \
+    test "$(log_line_count "$(account_curl_log provenance-two)")" -gt "$provenance_curl_before"
+check_provenance 'missing release provenance is rewritten after reinstall' \
+    "$provenance2_apps/.Rift Fork.app.release" "$first_revision" release "$first_alt_sha"
+check_no_sudo 'same-revision provenance installs' provenance-two
+
+# Update holds the shared lock through attach, not only through the app swap.
+lock_apps="$test_dir/lock-apps"
+mkdir -p "$lock_apps"
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$lock_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install lock-user --update || fail 'lock test setup install failed'
+lock_home="$(account_home lock-user)"
+lock_started="$lock_home/.rift-attach-started"
+lock_release="$lock_home/.rift-attach-release"
+(
+    APP_SOURCE="$second/Rift Fork.app" SOURCE_REV="$second_revision" \
+        REQ_FIXTURE="$first:$second" APPS_DIR="$lock_apps" INSTALLER="$repo_first" \
+        CURL_MODE=offline LAUNCH_MODE=hold-attach run_install lock-user --update
+) > "$test_dir/lock-update.log" 2>&1 &
+lock_update_pid=$!
+waited=0
+while (( waited < 200 )) && [[ ! -e "$lock_started" ]]; do
+    sleep 0.05
+    waited=$((waited + 1))
+done
+if [[ ! -e "$lock_started" ]]; then
+    kill "$lock_update_pid" 2>/dev/null || true
+    wait "$lock_update_pid" 2>/dev/null || true
+    cat "$test_dir/lock-update.log" >&2
+    fail 'update did not reach the attach restart step'
+fi
+if lock_is_free "$lock_apps/.Rift Fork.app.lock"; then
+    : > "$lock_release"
+    wait "$lock_update_pid" 2>/dev/null || true
+    fail 'update released the shared lock before attach finished'
+fi
+pass 'update holds the shared lock through attach'
+: > "$lock_release"
+lock_update_status=0
+wait "$lock_update_pid" || lock_update_status=$?
+if [[ "$lock_update_status" != 0 ]]; then
+    cat "$test_dir/lock-update.log" >&2
+    fail 'update failed after attach was released'
+fi
+check 'update releases the shared lock after attach completes' \
+    lock_is_free "$lock_apps/.Rift Fork.app.lock"
+check 'locked update installs the new app' test "$(app_revision "$lock_apps/Rift Fork.app")" = "$second_revision"
+check_provenance 'locked update writes new app provenance' \
+    "$lock_apps/.Rift Fork.app.release" "$second_revision" local -
+check_provenance 'locked update writes backup provenance' \
+    "$lock_apps/.Rift Fork.app.previous.release" "$first_revision" local -
+
+# A rejected kickstart keeps a restart marker so a later attach retries even with the same app.
+retry_apps="$test_dir/retry-apps"
+mkdir -p "$retry_apps"
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$retry_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install retry-user --update || fail 'kickstart retry setup install failed'
+retry_home="$(account_home retry-user)"
+retry_agent="$(account_agent retry-user)"
+retry_marker="$(account_restart_marker retry-user)"
+retry_agent_copy="$test_dir/retry-agent.initial.plist"
+cp "$retry_agent" "$retry_agent_copy"
+if APP_SOURCE="$second/Rift Fork.app" SOURCE_REV="$second_revision" \
+    REQ_FIXTURE="$first:$second" APPS_DIR="$retry_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline LAUNCH_MODE=reject-kickstart-once \
+    run_install retry-user --update > "$test_dir/retry-update.log" 2>&1; then
+    fail 'update with a rejected kickstart unexpectedly succeeded'
+fi
+pass 'update reports failure when kickstart is rejected'
+check 'rejected kickstart still installs the new app' \
+    test "$(app_revision "$retry_apps/Rift Fork.app")" = "$second_revision"
+check 'rejected kickstart leaves the existing LaunchAgent unchanged' \
+    cmp -s "$retry_agent_copy" "$retry_agent"
+check 'rejected kickstart keeps the existing agent loaded' \
+    test -f "$retry_home/.rift-agent-loaded"
+check 'rejected kickstart leaves a pending restart marker' test -f "$retry_marker"
+check_provenance 'rejected kickstart keeps new app provenance' \
+    "$retry_apps/.Rift Fork.app.release" "$second_revision" local -
+check_provenance 'rejected kickstart keeps backup provenance' \
+    "$retry_apps/.Rift Fork.app.previous.release" "$first_revision" local -
+check_no_sudo 'rejected kickstart update' retry-user
+
+retry_restarts_before="$(restart_count "$(account_launch_log retry-user)")"
+REQ_FIXTURE="$first:$second" APPS_DIR="$retry_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install retry-user --attach || fail 'attach retry after rejected kickstart failed'
+check 'attach retry restarts the pending agent' \
+    test "$(restart_count "$(account_launch_log retry-user)")" -gt "$retry_restarts_before"
+check 'attach retry clears the pending restart marker' test ! -e "$retry_marker"
+check 'attach retry starts the installed revision' \
+    test "$(tail -n 1 "$(account_started_log retry-user)")" = "rift 0.8.2+${second_revision:0:12}"
+retry_restarts_after="$(restart_count "$(account_launch_log retry-user)")"
+REQ_FIXTURE="$first:$second" APPS_DIR="$retry_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install retry-user --attach || fail 'idempotent attach after recovery failed'
+check 'idempotent attach after marker recovery does not restart the agent' \
+    test "$(restart_count "$(account_launch_log retry-user)")" = "$retry_restarts_after"
+check 'idempotent attach after marker recovery keeps the marker absent' test ! -e "$retry_marker"
+
+# Failed attach/migration restores the previous service, wrapper, CLI, and plist.
+recovery_apps="$test_dir/recovery-apps"
+mkdir -p "$recovery_apps"
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$recovery_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install recovery-seed --update || fail 'attach recovery seed install failed'
+
+legacy_program="$test_dir/legacy-rift"
+cat > "$legacy_program" <<'SCRIPT'
+#!/bin/bash
+if [[ "${1:-}" == --version ]]; then
+    echo 'legacy-rift 0.0.1'
+    exit 0
+fi
+exit 1
+SCRIPT
+chmod 755 "$legacy_program"
+
+recovery_home="$(account_home recovery-user)"
+recovery_agent="$(account_agent recovery-user)"
+mkdir -p "$recovery_home/Library/LaunchAgents" "$recovery_home/.local/bin"
+cat > "$recovery_agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>Label</key><string>git.acsandmann.rift</string>
+    <key>ProgramArguments</key><array><string>$legacy_program</string></array>
+    <key>RunAtLoad</key><true/>
+</dict></plist>
+PLIST
+recovery_agent_snapshot="$test_dir/recovery-agent.plist"
+cp "$recovery_agent" "$recovery_agent_snapshot"
+recovery_cli_target="$test_dir/legacy-cli-target"
+printf 'legacy cli target\n' > "$recovery_cli_target"
+ln -s "$recovery_cli_target" "$recovery_home/.local/bin/rift-cli"
+recovery_wrapper="$recovery_home/.local/bin/rift"
+cat > "$recovery_wrapper" <<'SCRIPT'
+#!/bin/bash
+echo 'legacy wrapper'
+SCRIPT
+chmod 755 "$recovery_wrapper"
+recovery_wrapper_snapshot="$test_dir/recovery-wrapper.snapshot"
+cp -p "$recovery_wrapper" "$recovery_wrapper_snapshot"
+: > "$recovery_home/.rift-agent-loaded"
+cp "$recovery_agent_snapshot" "$recovery_home/.rift-agent-loaded-plist"
+
+if APP_SOURCE="$second/Rift Fork.app" SOURCE_REV="$second_revision" \
+    REQ_FIXTURE="$first:$second" APPS_DIR="$recovery_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline LAUNCH_MODE=reject-new LAUNCH_LEGACY_PROGRAM="$legacy_program" \
+    run_install recovery-user --update > "$test_dir/recovery-update.log" 2>&1; then
+    fail 'update with a rejected new agent bootstrap unexpectedly succeeded'
+fi
+pass 'rejected new agent bootstrap makes the command fail'
+check 'rejected attach still installs the new shared app' \
+    test "$(app_revision "$recovery_apps/Rift Fork.app")" = "$second_revision"
+check_provenance 'rejected attach keeps new shared app provenance' \
+    "$recovery_apps/.Rift Fork.app.release" "$second_revision" local -
+check_provenance 'rejected attach keeps prior backup provenance' \
+    "$recovery_apps/.Rift Fork.app.previous.release" "$first_revision" local -
+check 'rejected attach restores the previous wrapper content' \
+    cmp -s "$recovery_wrapper_snapshot" "$recovery_wrapper"
+check 'rejected attach restores the previous wrapper as a regular executable' \
+    test -f "$recovery_wrapper" -a ! -L "$recovery_wrapper" -a -x "$recovery_wrapper"
+check 'rejected attach restores the previous CLI symlink' \
+    test -L "$recovery_home/.local/bin/rift-cli"
+check 'rejected attach restores the previous CLI symlink target' \
+    test "$(readlink "$recovery_home/.local/bin/rift-cli")" = "$recovery_cli_target"
+check 'rejected attach restores the previous LaunchAgent plist' \
+    cmp -s "$recovery_agent_snapshot" "$recovery_agent"
+check 'rejected attach restores the previous plist as a regular file' \
+    test -f "$recovery_agent" -a ! -L "$recovery_agent"
+check 'rejected attach re-bootstraps the previous agent' \
+    test -f "$recovery_home/.rift-agent-loaded"
+check 'rejected attach re-bootstraps the previous plist content' \
+    cmp -s "$recovery_agent_snapshot" "$recovery_home/.rift-agent-loaded-plist"
+check 'rejected attach starts the previous service' \
+    test "$(tail -n 1 "$(account_started_log recovery-user)")" = 'legacy-rift 0.0.1'
+recovery_bootstrap_attempts="$(grep -c '^bootstrap ' "$(account_launch_log recovery-user)" || true)"
+if (( recovery_bootstrap_attempts < 2 )); then
+    cat "$(account_launch_log recovery-user)" >&2
+    fail 'rejected attach did not attempt to re-bootstrap the previous agent'
+fi
+pass 'rejected attach attempted the new bootstrap and then re-bootstrapped the previous agent'
+check 'rejected attach releases the install lock' \
+    lock_is_free "$recovery_apps/.Rift Fork.app.lock"
+assert_no_leftovers "$recovery_apps" 'rejected attach recovery update'
+check_no_sudo 'rejected attach recovery update' recovery-user
+
+# Attach-only also restores an absent wrapper, a regular CLI file, and a plist symlink.
+recovery2_home="$(account_home recovery2-user)"
+recovery2_agent="$(account_agent recovery2-user)"
+recovery2_agent_target="$test_dir/recovery2-legacy-agent.plist"
+mkdir -p "$recovery2_home/Library/LaunchAgents" "$recovery2_home/.local/bin"
+cat > "$recovery2_agent_target" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>Label</key><string>git.acsandmann.rift</string>
+    <key>ProgramArguments</key><array><string>$legacy_program</string></array>
+    <key>RunAtLoad</key><true/>
+</dict></plist>
+PLIST
+ln -s "$recovery2_agent_target" "$recovery2_agent"
+recovery2_cli="$recovery2_home/.local/bin/rift-cli"
+cat > "$recovery2_cli" <<'SCRIPT'
+#!/bin/bash
+echo 'legacy regular cli'
+SCRIPT
+chmod 755 "$recovery2_cli"
+recovery2_cli_snapshot="$test_dir/recovery2-cli.snapshot"
+cp -p "$recovery2_cli" "$recovery2_cli_snapshot"
+: > "$recovery2_home/.rift-agent-loaded"
+cp "$recovery2_agent_target" "$recovery2_home/.rift-agent-loaded-plist"
+recovery_app_before="$(tree_digest "$recovery_apps/Rift Fork.app")"
+recovery_release_before="$(path_state "$recovery_apps/.Rift Fork.app.release")"
+
+if REQ_FIXTURE="$first:$second" APPS_DIR="$recovery_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline LAUNCH_MODE=reject-new LAUNCH_LEGACY_PROGRAM="$legacy_program" \
+    run_install recovery2-user --attach > "$test_dir/recovery2-attach.log" 2>&1; then
+    fail 'attach-only with a rejected new agent bootstrap unexpectedly succeeded'
+fi
+pass 'rejected attach-only bootstrap makes the command fail'
+check 'rejected attach-only restores an absent wrapper' \
+    test ! -e "$recovery2_home/.local/bin/rift" -a ! -L "$recovery2_home/.local/bin/rift"
+check 'rejected attach-only restores the previous regular CLI file' \
+    cmp -s "$recovery2_cli_snapshot" "$recovery2_cli"
+check 'rejected attach-only restores the CLI as a regular file' \
+    test -f "$recovery2_cli" -a ! -L "$recovery2_cli"
+check 'rejected attach-only restores the previous plist symlink' \
+    test -L "$recovery2_agent"
+check 'rejected attach-only restores the previous plist symlink target' \
+    test "$(readlink "$recovery2_agent")" = "$recovery2_agent_target"
+check 'rejected attach-only re-bootstraps the previous agent' \
+    test -f "$recovery2_home/.rift-agent-loaded"
+check 'rejected attach-only starts the previous service' \
+    test "$(tail -n 1 "$(account_started_log recovery2-user)")" = 'legacy-rift 0.0.1'
+check 'rejected attach-only leaves the shared app unchanged' \
+    test "$(tree_digest "$recovery_apps/Rift Fork.app")" = "$recovery_app_before"
+check 'rejected attach-only leaves the shared app provenance unchanged' \
+    test "$(path_state "$recovery_apps/.Rift Fork.app.release")" = "$recovery_release_before"
+check_no_sudo 'rejected attach-only recovery' recovery2-user
 
 # Concurrent installers serialize on the shared applications lock and leave coherent state.
 concurrent_apps="$test_dir/concurrent-apps"
@@ -875,17 +1442,12 @@ esac
 pass 'concurrent installers leave a valid app and the other revision as backup'
 check 'concurrent install leaves a valid signed app' /usr/bin/codesign --verify --deep --strict "$concurrent_apps/Rift Fork.app"
 check 'concurrent install leaves a valid signed backup' /usr/bin/codesign --verify --deep --strict "$concurrent_apps/.Rift Fork.app.previous"
+check_provenance 'concurrent install writes matching app provenance' \
+    "$concurrent_apps/.Rift Fork.app.release" "$concurrent_rev" local -
+check_provenance 'concurrent install writes matching backup provenance' \
+    "$concurrent_apps/.Rift Fork.app.previous.release" "$concurrent_backup_rev" local -
 check_agent_attached 'first concurrent account is attached' concurrent-one "$concurrent_apps/Rift Fork.app"
 check_agent_attached 'second concurrent account is attached' concurrent-two "$concurrent_apps/Rift Fork.app"
 check_no_sudo 'first concurrent install' concurrent-one
 check_no_sudo 'second concurrent install' concurrent-two
-concurrent_leftovers="$(find "$concurrent_apps" -mindepth 1 -maxdepth 1 \
-    ! -name 'Rift Fork.app' \
-    ! -name '.Rift Fork.app.previous' \
-    ! -name '.Rift Fork.app.legacy' \
-    ! -name '.Rift Fork.app.lock' -print)"
-if [[ -n "$concurrent_leftovers" ]]; then
-    printf '%s\n' "$concurrent_leftovers" >&2
-    fail 'concurrent install left staging or temporary files behind'
-fi
-pass 'concurrent installs clean up staging files'
+assert_no_leftovers "$concurrent_apps" 'concurrent install'
