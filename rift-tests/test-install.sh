@@ -336,6 +336,14 @@ wrong_arch="$test_dir/fixtures/wrong_arch"
 make_failing_swap_fixture failing_swap "$third"
 failing_swap="$test_dir/fixtures/failing_swap"
 
+make_broken_copy mutated "$first"
+printf 'x' >> "$test_dir/fixtures/mutated/Rift Fork.app/Contents/MacOS/rift"
+mutated="$test_dir/fixtures/mutated"
+
+make_broken_copy missing_cli "$first"
+rm -f "$test_dir/fixtures/missing_cli/Rift Fork.app/Contents/MacOS/rift-cli"
+missing_cli="$test_dir/fixtures/missing_cli"
+
 make_release() {
     local root="$1" fixture="$2" revision="$3"
     local dir="$root/build-${revision:0:12}"
