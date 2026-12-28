@@ -1,16 +1,7 @@
 #!/bin/bash
-# Development helper for our Rift fork, the submodule vendor/rift (branch `dotfiles`: ONE commit on top of upstream).
-#
-#   rift-dev.sh build     build the signed app, update the shared installation, and restart Rift in this session
-#   rift-dev.sh test      run the fork's tests
-#   rift-dev.sh update    rebase the fork's commit onto the latest upstream main and run the tests
-#   rift-dev.sh publish   build and upload Rift Fork.app as the release `build-<sha12>` of the fork (what
-#                         rift-install.sh downloads); the fork's branch has to be pushed first
-#   rift-dev.sh ship      push the branch, publish, write and stage rift-release.pin, and stage the new
-#                         submodule pointer (you commit it)
-#
-# Keep the fork a single commit: `git -C vendor/rift commit --amend` after a change, never a second commit. That makes
-# the rebase in `update` one conflict resolution at most.
+# Rift fork dev helper for vendor/rift (branch dotfiles: ONE commit on upstream, amend instead of adding commits).
+# Commands: build | test | update | publish | ship. Build needs a clean fork; publish verifies the archive and draft.
+# Usage details live in home/.config/rift/README.md.
 set -euo pipefail
 
 DOTFILES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,14 +33,17 @@ verify_app_bundle() {
     [[ -f "$plist" && ! -L "$plist" ]] || return 1
     [[ -f "$app/Contents/MacOS/rift" && ! -L "$app/Contents/MacOS/rift" && -x "$app/Contents/MacOS/rift" ]] || return 1
     [[ -f "$app/Contents/MacOS/rift-cli" && ! -L "$app/Contents/MacOS/rift-cli" && -x "$app/Contents/MacOS/rift-cli" ]] || return 1
+    [[ -f "$app/Contents/MacOS/rift-swap" && ! -L "$app/Contents/MacOS/rift-swap" && -x "$app/Contents/MacOS/rift-swap" ]] || return 1
     [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist" 2>/dev/null)" == "$RIFT_APP_BUNDLE_ID" ]] || return 1
     [[ "$(/usr/libexec/PlistBuddy -c 'Print :RiftBuildRevision' "$plist" 2>/dev/null)" == "$revision" ]] || return 1
     /usr/bin/codesign --verify --deep --strict "$app" >/dev/null 2>&1 || return 1
     /usr/bin/codesign --verify --strict -R="$RIFT_APP_REQUIREMENT" "$app" >/dev/null 2>&1 || return 1
     /usr/bin/codesign --verify --strict -R="$RIFT_DAEMON_REQUIREMENT" "$app/Contents/MacOS/rift" >/dev/null 2>&1 || return 1
     /usr/bin/codesign --verify --strict -R="$RIFT_CLI_REQUIREMENT" "$app/Contents/MacOS/rift-cli" >/dev/null 2>&1 || return 1
+    /usr/bin/codesign --verify --strict -R="$RIFT_SWAP_REQUIREMENT" "$app/Contents/MacOS/rift-swap" >/dev/null 2>&1 || return 1
     [[ "$(/usr/bin/lipo -archs "$app/Contents/MacOS/rift" 2>/dev/null)" == arm64 ]] || return 1
     [[ "$(/usr/bin/lipo -archs "$app/Contents/MacOS/rift-cli" 2>/dev/null)" == arm64 ]] || return 1
+    [[ "$(/usr/bin/lipo -archs "$app/Contents/MacOS/rift-swap" 2>/dev/null)" == arm64 ]] || return 1
     daemon_version="$("$app/Contents/MacOS/rift" --version 2>/dev/null)" || return 1
     cli_version="$("$app/Contents/MacOS/rift-cli" --version 2>/dev/null)" || return 1
     [[ "$daemon_version" =~ ^rift\ ([0-9]+\.[0-9]+\.[0-9]+)\+([0-9a-f]{12})$ ]] || return 1
@@ -71,10 +65,13 @@ build_into() {
     mkdir -p "$app/Contents/MacOS"
     /usr/bin/install -m 755 "$FORK_DIR/target/release/rift" "$app/Contents/MacOS/rift"
     /usr/bin/install -m 755 "$FORK_DIR/target/release/rift-cli" "$app/Contents/MacOS/rift-cli"
+    /usr/bin/clang -O2 -Wall -Wextra -o "$app/Contents/MacOS/rift-swap" "$DOTFILES_DIR/rift-app/swap.c"
+    /bin/chmod 755 "$app/Contents/MacOS/rift-swap"
     plist="$app/Contents/Info.plist"
     /usr/bin/install -m 644 "$DOTFILES_DIR/rift-app/Info.plist" "$plist"
     /usr/bin/plutil -replace CFBundleIdentifier -string "$RIFT_APP_BUNDLE_ID" "$plist"
     /usr/libexec/PlistBuddy -c "Add :RiftBuildRevision string $revision" "$plist"
+    sign_item "$app/Contents/MacOS/rift-swap" "$RIFT_SWAP_SIGN_ID"
     sign_item "$app/Contents/MacOS/rift-cli" "$RIFT_CLI_SIGN_ID"
     sign_item "$app" "$RIFT_DAEMON_SIGN_ID"
     verify_app_bundle "$app" "$revision" || {
@@ -85,6 +82,7 @@ build_into() {
 
 cmd_build() {
     local revision
+    [[ -z "$(fork status --porcelain)" ]] || { echo 'vendor/rift has uncommitted changes: commit or amend them before build' >&2; exit 1; }
     revision="$(fork rev-parse HEAD)"
     build_stage="$(mktemp -d)"
     build_into "$build_stage" "$revision"
@@ -167,6 +165,55 @@ verify_release() {
     rm -rf -- "$dir"
 }
 
+release_tag_exists=0
+
+check_release_tag() {
+    local full="$1" sha="$2" tag out oid ref tag_commit=""
+    tag="build-$sha"
+    release_tag_exists=0
+    if ! out="$(fork ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" 2>/dev/null)"; then
+        echo "rift-dev: warning: could not check the remote tag $tag" >&2
+        return 0
+    fi
+    [[ -n "$out" ]] || return 0
+    while IFS=$'\t' read -r oid ref; do
+        [[ -n "$oid" && -n "$ref" ]] || continue
+        case "$ref" in
+            "refs/tags/$tag")
+                release_tag_exists=1
+                [[ -n "$tag_commit" ]] || tag_commit="$oid"
+                ;;
+            "refs/tags/$tag^{}")
+                tag_commit="$oid"
+                ;;
+        esac
+    done <<< "$out"
+    if [[ "$release_tag_exists" == 1 && -n "$tag_commit" && "$tag_commit" != "$full" ]]; then
+        echo "rift-dev: remote tag $tag points at $tag_commit instead of $full" >&2
+        return 1
+    fi
+}
+
+delete_unverified_release() {
+    local repo="$1" tag="$2"
+    if [[ "$release_tag_exists" == 0 ]]; then
+        gh release delete "$tag" --repo "$repo" --yes --cleanup-tag ||
+            echo "rift-dev: could not delete the unverified release $tag" >&2
+    else
+        gh release delete "$tag" --repo "$repo" --yes ||
+            echo "rift-dev: could not delete the unverified release $tag" >&2
+    fi
+}
+
+verify_local_archive() {
+    local archive="$1" revision="$2" work="$3"
+    mkdir -p "$work" || return 1
+    check_release_archive "$archive" "$work" || return 1
+    mkdir -p "$work/extract" || return 1
+    tar -xzf "$archive" -C "$work/extract" || return 1
+    verify_app_bundle "$work/extract/Rift Fork.app" "$revision"
+}
+
 publish_build() {
     local mode="$1" full sha url repo asset release_state
     need_branch
@@ -178,6 +225,7 @@ publish_build() {
     fi
     url="$(fork remote get-url origin)"; url="${url%.git}"; repo="${url#https://github.com/}"
     asset="rift-fork-macos-arm64.tar.gz"
+    check_release_tag "$full" "$sha" || exit 1
     release_state="$(gh release view "build-$sha" --repo "$repo" --json isDraft,targetCommitish \
         --jq 'if .isDraft then .targetCommitish else "published" end' 2>/dev/null || true)"
     if [[ "$release_state" == published ]]; then
@@ -194,19 +242,27 @@ publish_build() {
     build_stage="$(mktemp -d)"
     build_into "$build_stage" "$full"
     (cd "$build_stage" && tar -czf "$asset" 'Rift Fork.app' && shasum -a 256 "$asset" > "$asset.sha256")
+    if ! verify_local_archive "$build_stage/$asset" "$full" "$build_stage/verify"; then
+        echo 'rift-dev: the local release archive failed verification' >&2
+        exit 1
+    fi
     [[ "$(fork rev-parse HEAD)" == "$full" && -z "$(fork status --porcelain)" ]] || {
         echo 'vendor/rift changed during the release build. Run ship again.' >&2
         exit 1
     }
     if [[ "$mode" == ship ]]; then fork push --force-with-lease origin "$full:refs/heads/$BRANCH"; fi
     if [[ "$release_state" == "$full" ]]; then
-        gh release upload "build-$sha" "$build_stage/$asset" "$build_stage/$asset.sha256" --repo "$repo" --clobber
-        gh release edit "build-$sha" --repo "$repo" --draft=false
+        gh release upload "build-$sha" "$build_stage/$asset" "$build_stage/$asset.sha256" --repo "$repo" --clobber || exit 1
     else
         gh release create "build-$sha" "$build_stage/$asset" "$build_stage/$asset.sha256" --repo "$repo" --target "$full" \
-            --title "build-$sha" --notes "Rift Fork.app built on the developer's Mac from $full."
+            --title "build-$sha" --notes "Rift Fork.app built on the developer's Mac from $full." --draft || exit 1
     fi
-    verify_release "$url" "$full" "$asset" || exit 1
+    gh release edit "build-$sha" --repo "$repo" --draft=false || exit 1
+    if ! verify_release "$url" "$full" "$asset"; then
+        echo "rift-dev: the published release build-$sha failed verification; deleting it" >&2
+        delete_unverified_release "$repo" "build-$sha"
+        exit 1
+    fi
     published_revision="$full"
     echo "Published and verified build-$sha."
 }
@@ -232,5 +288,5 @@ case "${1:-help}" in
     update) cmd_update ;;
     publish) publish_build publish ;;
     ship) cmd_ship ;;
-    *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac
