@@ -187,7 +187,7 @@ main() {
         COMPLETED+=$'\n  - Brewfile packages updated'
         return 0
     fi
-    check_tools git curl shasum || return 1
+    check_tools git curl shasum codesign || return 1
     if [[ "$mode" == check ]]; then
         check_tools brew stow || return 1
     else

@@ -9,8 +9,31 @@ Rift is a fork (see the fork repository) and does everything itself: group focus
 JankyBorders border (`[settings.borders]`). `config.toml` runs no helper: do not add Go, Python, shell or Node scripts for a
 handler. A behaviour that is missing belongs in the fork, with a test next to it.
 
-The config only loads with the fork: stock Rift stops on the new keys. Every macOS account runs its own LaunchAgent for the shared
-`/usr/local/libexec/rift-fork/current/rift` and may need to approve that executable in Accessibility.
+The config only loads with the fork: stock Rift stops on the new keys. Each macOS account runs its own LaunchAgent
+pointing at the fixed app `/Applications/Rift Fork.app` and may need to approve that app in Accessibility.
+
+## The app and signing
+
+Rift is installed as one signed app bundle at `/Applications/Rift Fork.app`, with bundle identifier
+`local.rift-fork`. The app contains the daemon (signing identifier `local.rift-fork`) and the CLI (signing
+identifier `local.rift-fork.cli`). The Info.plist records the fork revision as `RiftBuildRevision`, and every
+release verifies exact, matching versions in the form `rift X.Y.Z+<rev12>` and `rift-cli X.Y.Z+<rev12>` on
+arm64; a `.dirty` or extra version suffix is rejected.
+
+Signing uses the persistent local certificate `Rift Fork Local Signing` from the login keychain. The defaults
+live in `rift-app/signing.env` (`RIFT_SIGN_IDENTITY`, optional `RIFT_SIGN_KEYCHAIN`, bundle and signing
+identifiers, and the pinned certificate-leaf requirements). The installer verifies the daemon, CLI and app
+against those pinned requirements and never falls back to ad hoc signing. Changing the certificate changes the
+signing requirement, so keep the identity stable across builds and updates.
+
+**Back up the signing key.** Export the `Rift Fork Local Signing` certificate and private key from the login
+keychain to a safe place outside this repository (for example a password-protected `.p12` in a password
+manager). The certificate and key are not committed. If the key is lost and a new certificate must be created,
+macOS treats the app as a different program and asks for Accessibility and Screen Recording approval again.
+
+The local certificate is for this Mac. Distributing the app to other Macs needs a Developer ID Application
+certificate and notarization; that is not part of the current setup and can be configured later through the
+signing settings. Never commit private keys or key backups.
 
 ## The fork
 
@@ -21,41 +44,87 @@ repository on GitHub. It is also the working copy: change code there, run `./rif
 | Task | Command (from the dotfiles root) |
 |---|---|
 | Build, sign, install and restart Rift | `./rift-dev.sh build` |
+| Run the fork tests | `./rift-dev.sh test` |
 | Take the newest upstream Rift | `./rift-dev.sh update` (rebase onto `upstream/main`, then the tests) |
-| Publish a new version | `./rift-dev.sh ship`, then commit the staged `vendor/rift` pointer |
+| Publish a signed release archive and checksum | `./rift-dev.sh publish` |
+| Publish, write the release pin and stage the pointer | `./rift-dev.sh ship` |
+| Install the pinned app and attach the current account | `./rift-install.sh` |
+| Update the app and attach the current account | `./rift-install.sh --update` |
+| Attach only the current account | `./rift-install.sh --attach` |
+| Roll back to the previous valid app | `./rift-install.sh --rollback` |
+| Show app, backup, agent and CLI state | `./rift-install.sh --status` |
 | Install or update on another Mac | `git pull`, then `./install.sh` |
-| Install or update only Rift | `./rift-install.sh` |
 
-The installer verifies the archive checksum and installs one shared pair of matching `rift` and `rift-cli`
-executables. It switches both paths together. The first install and updates may require administrator
-access. Further accounts reuse the pinned pair. Run the installer in each account to attach its agent or
-reload it after an update. A migrated agent also picks up the new binaries at its next login.
+`./rift-dev.sh build` builds the fork at the `vendor/rift` HEAD revision into a signed `Rift Fork.app` in a
+temporary directory, signs the CLI and then the app with the persistent identity, verifies signatures,
+requirements, architecture and exact versions, and runs
+`RIFT_APP_SOURCE=<built app> RIFT_FORCE_INSTALL=1 ./rift-install.sh --update`. It installs the app and restarts
+the current account's agent.
 
-The installer holds a shared kernel lock while it selects the current pair and attaches the account agent.
-Its transaction moves through prepared, switching, attaching, stopping the old agent, starting the new
-agent, and committed states. The selector and LaunchAgent executable path and digest must agree at commit.
-Previous executable generations stay in place so a rejected reload can restore the selector, account files,
-and previous agent. An interruption before commit triggers rollback and releases the lock when the installer exits.
+`./rift-dev.sh publish` builds a signed app from a clean committed revision, archives it as
+`rift-fork-macos-arm64.tar.gz` with a matching `.sha256`, and publishes release `build-<sha12>`. The published
+release is verified by downloading the archive and checksum and checking signature, requirements, revision and
+versions, not only against local HEAD. `./rift-dev.sh ship` runs publish, writes `rift-release.pin` with
+`REVISION=` and `SHA256=`, and stages the pin together with the `vendor/rift` pointer; it does not commit.
 
-Legacy apps, launchers, Homebrew packages, and old `build.*` directories remain as recovery copies.
-The installer stops a running Homebrew Rift before starting the fork and restores that service if the
-fork fails to attach. A registered but inactive Homebrew service is unregistered after attachment.
-When macOS requests Accessibility approval, check the CLI after approving the current executable.
+`./rift-install.sh` with no arguments is the default install: it ensures the pinned app is installed and then
+attaches the current account. A remote install reads `rift-release.pin` and requires the pinned revision to
+match the `vendor/rift` commit; it verifies the archive checksum, rejects archive members outside
+`Rift Fork.app/` or containing absolute paths, `..` or symlink escapes, extracts the app, and verifies bundle
+identifier, revision, signatures against the pinned requirements, architecture and exact matching versions
+before changing the installed app. Without a release pin, a remote install fails with a clear message; local
+development uses a local source instead.
 
-Run `rift` in Terminal to start the agent and `rift-cli query workspaces` to check the connection. When
-migrating from the shared app, the installer keeps it available for other accounts. After all accounts
-have migrated, the old shared app can be moved to the Trash.
+`./rift-install.sh --update` installs or updates the app from a local source (`RIFT_APP_SOURCE`, verified
+against the expected revision and skipping pin and network) or from the pinned release, then attaches the
+current account. `./rift-install.sh --attach` only attaches the current account: it requires an already
+installed valid app, downloads nothing and needs no administrator access. `./rift-install.sh --rollback` swaps
+the previous valid app from the hidden backup back into place and reattaches. `./rift-install.sh --status`
+prints the installed app revision and bundle identifier, the backup revision, the agent path and program, and
+the CLI link, without changing anything. For tests and non-default locations, the installer accepts
+`RIFT_APPLICATIONS_DIR` and `RIFT_RELEASE_PIN`.
 
-On the publishing Mac, amend the fork commit and run `./rift-dev.sh ship`. This builds the executable pair
-from the committed fork, publishes the archive and checksum, then stages the submodule pointer. A push of
-the current dotfiles `main` is blocked if the local fork or installer has unpublished edits, the fork
-commit differs from the outgoing pointer, or the release is missing.
+## Accounts, updates and migration
 
-### Rebuild the app from checkpoint `1172903`
+There is one shared app in `/Applications/Rift Fork.app`. Installing or updating it is one administrator
+operation per Mac (`sudo` is used only when `/Applications` is not writable). Each macOS account gets its own
+LaunchAgent at `~/Library/LaunchAgents/git.acsandmann.rift.plist` whose program arguments are fixed to
+`/Applications/Rift Fork.app/Contents/MacOS/rift`, with no version or digest in the plist. The installer also
+writes the wrapper `~/.local/bin/rift` (which starts or kickstarts the account's own agent) and the CLI symlink
+`~/.local/bin/rift-cli` to the app's CLI. Run `rift` in Terminal to start the agent and
+`rift-cli query workspaces` to check the connection.
 
-The original app build can be recovered without checking out over the binary migration edits or fetching
-the fork. Run this from the current dotfiles root. It extracts the checkpoint into a new temporary directory,
-uses the local `vendor/rift` object store, and builds a separately named app there:
+Updates run under the hidden lock `.Rift Fork.app.lock`, stage and verify a copy, then replace the app. A
+previous valid app is kept at the hidden `.Rift Fork.app.previous` for `--rollback`; an older backup is
+replaced. A pre-existing app that is invalid or from the legacy ad hoc build is moved to the hidden
+`.Rift Fork.app.legacy` recovery path and never silently deleted. There is no root helper and no transaction
+journal; the installer holds the lock for one operation and releases it on exit. An update never edits another
+account's LaunchAgent: other accounts keep the fixed path and pick up the new app at their next launch or login.
+A differing previous LaunchAgent is saved as `<agent>.previous` before being replaced.
+
+For the multi-account pilot, install or update once with administrator access, then run
+`./rift-install.sh --attach` in each additional account without administrator access. Each account has its own
+agent and its own permissions. The installer stops an unmanaged running instance through the app's
+save-and-exit command when needed, starts the agent with a transient retry, and restores the previous agent
+plist if starting fails. When macOS asks for Accessibility approval, the installer prints guidance without
+treating the pending approval as a failed install; approve the app in System Settings and then check
+`rift-cli query workspaces`.
+
+Migrating from the old shared layout (a shared pair under `/usr/local/libexec/rift-fork/current/rift` and a
+legacy ad hoc `/Applications/Rift Fork.app`) moves the legacy app to `.Rift Fork.app.legacy`, rewrites the
+account's agent to the fixed app path and attaches the current account. The old shared binaries are left in
+place for accounts that have not migrated yet, and other accounts' home directories are not modified without
+running the installer there. Once every account has migrated, the old shared copy can be moved to the Trash.
+Because the old ad hoc executables and the new signed app have different code identities, macOS may request
+Accessibility and Screen Recording approval once after this migration. With the persistent identity and fixed
+app path, later updates keep the same signature requirements and do not repeat the prompts.
+
+## Historical: rebuilding the checkpoint `1172903` app
+
+This section records the recovery procedure for the old checkpoint `1172903` app bundle. It is not part of the
+current signed-app workflow: the rebuilt bundle is a historical ad hoc build, is not signed with
+`Rift Fork Local Signing` and does not satisfy the current installer's pinned requirements. It is kept only for
+inspection and recovery:
 
 ```bash
 recovery="$(mktemp -d /private/tmp/rift-app-recovery.XXXXXX)"
@@ -72,10 +141,6 @@ bash "$recovery/rift-app/package.sh" "$recovery/build" "$recovery/build/Rift For
 ```
 
 The rebuilt bundle is at `$recovery/build/Rift Fork.app`. Keep it there for inspection or copy it to a new
-path; the packaging command refuses to overwrite an existing app. Do not run the old `rift-dev.sh build`
-from this recovery directory for an isolated rebuild, because it also installs the app and restarts the
-current login session.
-
-Set `RIFT_SIGN_IDENTITY` to an available Developer ID Application identity on the publishing Mac to keep
-the signing identity across releases. The default is ad hoc signing. macOS may request Accessibility
-again after an update.
+path; the packaging command refuses to overwrite an existing app. Do not run the old `rift-dev.sh build` from
+this recovery directory for an isolated rebuild, because it also installs the app and restarts the current
+login session.
