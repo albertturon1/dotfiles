@@ -284,7 +284,8 @@ make_failing_swap_fixture() {
     rm -rf "$fixture"
     mkdir -p "$fixture"
     cp -R "$source/Rift Fork.app" "$app"
-    cp "$source/app.cdhash" "$source/daemon.cdhash" "$source/cli.cdhash" "$fixture/"
+    cp "$source/app.cdhash" "$source/daemon.cdhash" "$source/cli.cdhash" \
+        "$source/swap.cdhash" "$fixture/"
     cat > "$fixture/failing-swap.c" <<'C'
 #include <stdio.h>
 int main(int argc, char **argv) {
@@ -303,6 +304,8 @@ C
     /usr/bin/codesign --verify --deep --strict "$app" >/dev/null 2>&1 ||
         fail "fixture $name is not a valid signed app"
     cdhash_of "$app" > "$fixture/app.cdhash"
+    cdhash_of "$app/Contents/MacOS/rift" > "$fixture/daemon.cdhash"
+    cdhash_of "$app/Contents/MacOS/rift-cli" > "$fixture/cli.cdhash"
     cdhash_of "$app/Contents/MacOS/rift-swap" > "$fixture/swap.cdhash"
 }
 
@@ -313,7 +316,8 @@ make_interrupting_swap_fixture() {
     rm -rf "$fixture"
     mkdir -p "$fixture"
     cp -R "$source/Rift Fork.app" "$app"
-    cp "$source/app.cdhash" "$source/daemon.cdhash" "$source/cli.cdhash" "$fixture/"
+    cp "$source/app.cdhash" "$source/daemon.cdhash" "$source/cli.cdhash" \
+        "$source/swap.cdhash" "$fixture/"
     cat > "$fixture/interrupting-swap.c" <<'C'
 #include <errno.h>
 #include <signal.h>
@@ -340,6 +344,8 @@ C
     /usr/bin/codesign --verify --deep --strict "$app" >/dev/null 2>&1 ||
         fail "fixture $name is not a valid signed app"
     cdhash_of "$app" > "$fixture/app.cdhash"
+    cdhash_of "$app/Contents/MacOS/rift" > "$fixture/daemon.cdhash"
+    cdhash_of "$app/Contents/MacOS/rift-cli" > "$fixture/cli.cdhash"
     cdhash_of "$app/Contents/MacOS/rift-swap" > "$fixture/swap.cdhash"
 }
 
