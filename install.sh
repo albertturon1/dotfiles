@@ -205,8 +205,8 @@ main() {
     COMPLETED+=$'\n  - Brewfile packages available'
     stow_dotfiles install || { fail 'Could not link dotfiles'; return 1; }
     COMPLETED+=$'\n  - Dotfiles linked'
-    "$DOTFILES_DIR/rift-install.sh" || { fail 'Could not install the Rift fork (see rift-install.sh)'; return 1; }
-    COMPLETED+=$'\n  - Rift fork installed'
+    "$DOTFILES_DIR/rift-install.sh" --all-accounts || { fail 'Could not install the Rift fork for all local accounts (see rift-install.sh)'; return 1; }
+    COMPLETED+=$'\n  - Rift fork installed for all local accounts'
     configure_shell_and_git || { fail 'Shell or Git configuration failed'; return 1; }
     install_fff || fail 'FFF MCP installation failed' || true
     install_plannotator || fail 'Plannotator installation failed' || true

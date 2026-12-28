@@ -16,9 +16,11 @@ pointing at the fixed app `/Applications/Rift Fork.app` and may need to approve 
 
 Rift is installed as one signed app bundle at `/Applications/Rift Fork.app`, with bundle identifier
 `local.rift-fork`. The app contains the daemon (signing identifier `local.rift-fork`), the CLI (signing
-identifier `local.rift-fork.cli`) and the small swap helper `rift-swap` (signing identifier
-`local.rift-fork.swap`) compiled from `rift-app/swap.c`; the daemon's embedded Info.plist also uses bundle
-identifier `local.rift-fork`. The Info.plist records the fork revision as
+identifier `local.rift-fork.cli`), the small swap helper `rift-swap` (signing identifier
+`local.rift-fork.swap`) compiled from `rift-app/swap.c`, and the upstream app icon assets
+`Contents/Resources/Rift.icns` and `Contents/Resources/Assets.car` from `rift-app/Resources`. The
+Info.plist declares `CFBundleIconFile=Rift` and `CFBundleIconName=Rift`; the daemon's embedded Info.plist
+also uses bundle identifier `local.rift-fork`. The Info.plist records the fork revision as
 `RiftBuildRevision`, and every release verifies exact, matching versions in the form `rift X.Y.Z+<rev12>` and
 `rift-cli X.Y.Z+<rev12>` on arm64; a `.dirty` or extra version suffix is rejected.
 
@@ -53,9 +55,10 @@ commit the fork changes there; keep local commits focused so `./rift-dev.sh upda
 | Install the pinned app and attach the current account | `./rift-install.sh` |
 | Update the app and attach the current account | `./rift-install.sh --update` |
 | Attach only the current account | `./rift-install.sh --attach` |
+| Install/update the app and attach every local account | `./rift-install.sh --all-accounts` |
 | Roll back to the previous valid app | `./rift-install.sh --rollback` |
 | Show app, backup, agent and CLI state | `./rift-install.sh --status` |
-| Install or update on this Mac | `git pull`, then `./install.sh` |
+| Install or update on this Mac for all local accounts | `git pull`, then `./install.sh` |
 | Install on another Mac | publish a release first; use a signing identity trusted there (Developer ID for general use) |
 
 `./rift-dev.sh build` requires a clean `vendor/rift` worktree, builds it at the `vendor/rift` HEAD revision
@@ -93,7 +96,12 @@ of being deleted.
 
 `./rift-install.sh --update` installs or updates the app from a local source (`RIFT_APP_SOURCE`, verified
 against the expected revision and skipping pin and network) or from the pinned release, then attaches the
-current account. `./rift-install.sh --attach` only attaches the current account: it requires an already
+current account. `./rift-install.sh --all-accounts` first ensures and installs the shared app and attaches
+the invoking account, then discovers the other local human accounts (`dscl`), filters out system and service
+accounts, and attaches each one by running a world-readable temporary copy of only `rift-install.sh` and
+`rift-app/signing.env` as that account with `sudo -u <account> -H`. Target accounts always receive
+`--attach`, never `--all-accounts`; the installer never runs as root and does not write other accounts'
+home files directly. `./rift-install.sh --attach` only attaches the current account: it requires an already
 installed valid app, downloads nothing and needs no administrator access. `./rift-install.sh --rollback` swaps
 the previous valid app from the hidden backup back into place and reattaches. `./rift-install.sh --status`
 prints the installed app revision and bundle identifier, the backup revision, the agent path and program, and
@@ -103,7 +111,8 @@ the CLI link, without changing anything. For tests and non-default locations, th
 ## Accounts, updates and migration
 
 There is one shared app in `/Applications/Rift Fork.app`. Installing or updating it is one administrator
-operation per Mac (`sudo` is used only when `/Applications` is not writable). Each macOS account gets its own
+operation per Mac (`sudo` is used for the shared app only when `/Applications` is not writable, and by
+`--all-accounts` to run each other account's attach as that user). Each macOS account gets its own
 LaunchAgent at `~/Library/LaunchAgents/git.acsandmann.rift.plist` whose program arguments are fixed to
 `/Applications/Rift Fork.app/Contents/MacOS/rift`, with no version or digest in the plist. The installer also
 writes the wrapper `~/.local/bin/rift` (which starts or kickstarts the account's own agent) and the CLI symlink
@@ -116,8 +125,9 @@ held, so a released lock keeps an old failure from overwriting a newer update's 
 kept at the hidden `.Rift Fork.app.previous` for `--rollback`; an older backup is replaced only after the atomic
 swap succeeds. A pre-existing app that is invalid or from the legacy ad hoc build is moved to the hidden
 `.Rift Fork.app.legacy` recovery path and never silently deleted. There is no root helper and no transaction
-journal; the installer holds the lock for one operation and releases it on exit. An update never edits another
-account's LaunchAgent: other accounts keep the fixed path and pick up the new app at their next launch or login.
+journal; the installer holds the lock for one operation and releases it on exit. A plain update never edits
+another account's LaunchAgent: other accounts keep the fixed path and pick up the new app at their next
+launch or login, while `--all-accounts` explicitly attaches each account as described below.
 A differing previous LaunchAgent is saved as `<agent>.previous` before being replaced. If attaching the
 current account fails or is interrupted, the installer restores the previous plist, wrapper and CLI link. If it
 had already changed launchd, it returns the loaded service to its previous state: when one was loaded it reloads
@@ -126,19 +136,28 @@ was loaded it unloads the replacement and leaves no service. A failure before an
 running service untouched. If restarting an unchanged agent fails, a pending-restart marker makes the next attach
 retry the restart.
 
-For the multi-account pilot, install or update once with administrator access, then run
-`./rift-install.sh --attach` in each additional account without administrator access. Each account has its own
-agent and its own permissions. The installer stops an unmanaged running instance through the app's
+`./install.sh` installs or updates the shared app with `./rift-install.sh --all-accounts`, so every local
+human account is attached automatically, including admin and standard users. `--attach` remains for attaching
+one explicit account in the current account's own session. For each other account, the installer uses
+administrative privilege only to run the target account's own attach as that user; an active GUI session is
+reloaded in that account's `gui/<uid>` domain. If an account has no active GUI session or domain, its wrapper,
+CLI link and LaunchAgent files are still written in its home, the live launchd restart is skipped with a clear
+message, and the agent starts at its next login. A failed sudo or attach for an account prints a clear error
+and makes `--all-accounts` exit nonzero while the current account's install and attach result is still
+reported. Each account has its own agent and its own permissions. Auto-launch and the LaunchAgent per account
+still require one-time OS Accessibility and Screen Recording approval in each GUI account; the installer
+cannot automate those approvals. The installer stops an unmanaged running instance through the app's
 save-and-exit command when needed, starts the agent with a transient retry, and restores the previous agent
 plist if starting fails. When macOS asks for Accessibility approval, the installer prints guidance without
 treating the pending approval as a failed install; approve the app in System Settings and then check
 `rift-cli query workspaces`.
 
 Migrating from the old shared layout (a shared pair under `/usr/local/libexec/rift-fork/current/rift` and a
-legacy ad hoc `/Applications/Rift Fork.app`) moves the legacy app to `.Rift Fork.app.legacy`, rewrites the
-account's agent to the fixed app path and attaches the current account. The old shared binaries are left in
-place for accounts that have not migrated yet, and other accounts' home directories are not modified without
-running the installer there. Once every account has migrated, the old shared copy can be moved to the Trash.
+legacy ad hoc `/Applications/Rift Fork.app`) moves the legacy app to `.Rift Fork.app.legacy`, rewrites each
+attached account's agent to the fixed app path and attaches the current account. `./install.sh` and
+`./rift-install.sh --all-accounts` now attach other local accounts as well; `--attach` still migrates one
+explicit account. The old shared binaries are left in place until every account has migrated, after which the
+old shared copy can be moved to the Trash.
 Because the old ad hoc executables and the new signed app have different code identities, macOS may request
 Accessibility and Screen Recording approval once after this migration. The persistent identity and fixed app
 path keep the same signature requirement across later updates; verify on a real update in each account whether

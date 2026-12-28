@@ -30,11 +30,16 @@ verify_app_bundle() {
     [[ "$revision" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || return 1
     [[ -d "$app" && ! -L "$app" && -d "$app/Contents" && ! -L "$app/Contents" ]] || return 1
     [[ -d "$app/Contents/MacOS" && ! -L "$app/Contents/MacOS" ]] || return 1
+    [[ -d "$app/Contents/Resources" && ! -L "$app/Contents/Resources" ]] || return 1
     [[ -f "$plist" && ! -L "$plist" ]] || return 1
+    [[ -f "$app/Contents/Resources/Rift.icns" && ! -L "$app/Contents/Resources/Rift.icns" ]] || return 1
+    [[ -f "$app/Contents/Resources/Assets.car" && ! -L "$app/Contents/Resources/Assets.car" ]] || return 1
     [[ -f "$app/Contents/MacOS/rift" && ! -L "$app/Contents/MacOS/rift" && -x "$app/Contents/MacOS/rift" ]] || return 1
     [[ -f "$app/Contents/MacOS/rift-cli" && ! -L "$app/Contents/MacOS/rift-cli" && -x "$app/Contents/MacOS/rift-cli" ]] || return 1
     [[ -f "$app/Contents/MacOS/rift-swap" && ! -L "$app/Contents/MacOS/rift-swap" && -x "$app/Contents/MacOS/rift-swap" ]] || return 1
     [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist" 2>/dev/null)" == "$RIFT_APP_BUNDLE_ID" ]] || return 1
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$plist" 2>/dev/null)" == Rift ]] || return 1
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$plist" 2>/dev/null)" == Rift ]] || return 1
     [[ "$(/usr/libexec/PlistBuddy -c 'Print :RiftBuildRevision' "$plist" 2>/dev/null)" == "$revision" ]] || return 1
     /usr/bin/codesign --verify --deep --strict "$app" >/dev/null 2>&1 || return 1
     /usr/bin/codesign --verify --strict -R="$RIFT_APP_REQUIREMENT" "$app" >/dev/null 2>&1 || return 1
@@ -62,11 +67,13 @@ build_into() {
     }
     [[ ! -e "$app" && ! -L "$app" ]] || { echo "rift-dev: app already exists at $app" >&2; return 1; }
     (cd "$FORK_DIR" && RIFT_BUILD_REVISION="$revision" cargo build --locked --release --bin rift --bin rift-cli)
-    mkdir -p "$app/Contents/MacOS"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     /usr/bin/install -m 755 "$FORK_DIR/target/release/rift" "$app/Contents/MacOS/rift"
     /usr/bin/install -m 755 "$FORK_DIR/target/release/rift-cli" "$app/Contents/MacOS/rift-cli"
     /usr/bin/clang -O2 -Wall -Wextra -o "$app/Contents/MacOS/rift-swap" "$DOTFILES_DIR/rift-app/swap.c"
     /bin/chmod 755 "$app/Contents/MacOS/rift-swap"
+    /usr/bin/ditto "$DOTFILES_DIR/rift-app/Resources" "$app/Contents/Resources"
+    /bin/chmod 644 "$app/Contents/Resources"/*
     plist="$app/Contents/Info.plist"
     /usr/bin/install -m 644 "$DOTFILES_DIR/rift-app/Info.plist" "$plist"
     /usr/bin/plutil -replace CFBundleIdentifier -string "$RIFT_APP_BUNDLE_ID" "$plist"

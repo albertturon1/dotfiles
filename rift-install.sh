@@ -1,6 +1,6 @@
 #!/bin/bash
-# Install or update one signed Rift Fork.app at a fixed path and attach it to the current account.
-# Usage: rift-install.sh [--update | --attach | --rollback | --status]
+# Install or update one signed Rift Fork.app at a fixed path and attach it to local accounts.
+# Usage: rift-install.sh [--update | --attach | --all-accounts | --rollback | --status]
 set -euo pipefail
 
 DOTFILES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,6 +47,8 @@ ATTACH_DOMAIN=""
 ATTACH_LAUNCHD_MUTATED=0
 RESTORE_AGENT_OK=0
 PROVENANCE_RECOVERY=""
+OTHER_ACCOUNTS=()
+helper_root=""
 
 validate_applications_dir() {
     if [[ -z "$APPLICATIONS_DIR" || "$APPLICATIONS_DIR" != /* ]]; then
@@ -75,12 +77,17 @@ verify_app() {
     [[ "$revision" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || return 1
     [[ -d "$app" && ! -L "$app" && -d "$app/Contents" && ! -L "$app/Contents" ]] || return 1
     [[ -d "$app/Contents/MacOS" && ! -L "$app/Contents/MacOS" ]] || return 1
+    [[ -d "$app/Contents/Resources" && ! -L "$app/Contents/Resources" ]] || return 1
     [[ -f "$app/Contents/Info.plist" && ! -L "$app/Contents/Info.plist" ]] || return 1
+    [[ -f "$app/Contents/Resources/Rift.icns" && ! -L "$app/Contents/Resources/Rift.icns" ]] || return 1
+    [[ -f "$app/Contents/Resources/Assets.car" && ! -L "$app/Contents/Resources/Assets.car" ]] || return 1
     [[ -f "$app/Contents/MacOS/rift" && ! -L "$app/Contents/MacOS/rift" && -x "$app/Contents/MacOS/rift" ]] || return 1
     [[ -f "$app/Contents/MacOS/rift-cli" && ! -L "$app/Contents/MacOS/rift-cli" && -x "$app/Contents/MacOS/rift-cli" ]] || return 1
     [[ -f "$app/Contents/MacOS/rift-swap" && ! -L "$app/Contents/MacOS/rift-swap" && -x "$app/Contents/MacOS/rift-swap" ]] || return 1
     id="$(bundle_id "$app")" || return 1
     [[ "$id" == "$RIFT_APP_BUNDLE_ID" ]] || return 1
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$app/Contents/Info.plist" 2>/dev/null)" == Rift ]] || return 1
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$app/Contents/Info.plist" 2>/dev/null)" == Rift ]] || return 1
     stored_revision="$(bundle_revision "$app")" || return 1
     [[ "$stored_revision" == "$revision" ]] || return 1
     /usr/bin/codesign --verify --deep --strict "$app" >/dev/null 2>&1 || return 1
@@ -929,7 +936,7 @@ restore_restart_marker_state() {
 }
 
 attach_current() {
-    local app_updated="${1:-0}" domain service changed=0 loaded=0 agent_kind
+    local app_updated="${1:-0}" domain service changed=0 loaded=0 agent_kind uid offline=0
     if ! valid_app_any_rev "$APP"; then
         echo "rift-install: no valid Rift Fork.app is installed at $APP" >&2
         return 1
@@ -938,14 +945,18 @@ attach_current() {
         echo "Dry run: would attach the installed Rift Fork.app at $APP."
         return 0
     fi
-    domain="gui/$(id -u)"
+    uid="$(id -u)"
+    domain="gui/$uid"
     service="$domain/git.acsandmann.rift"
+    if [[ "${RIFT_ATTACH_OFFLINE_OK:-0}" == 1 ]]; then
+        if ! launchctl print "gui/$uid" >/dev/null 2>&1; then offline=1; fi
+    fi
     /bin/mkdir -p "$tmp/snap" || return 1
     snapshot_user_path wrapper "$BIN_DIR/rift" || return 1
     snapshot_user_path cli "$BIN_DIR/rift-cli" || return 1
     snapshot_user_path agent "$AGENT" || return 1
     snapshot_user_path agent_previous "$AGENT.previous" || return 1
-    if launchctl print "$service" >/dev/null 2>&1; then loaded=1; fi
+    if [[ "$offline" == 0 ]] && launchctl print "$service" >/dev/null 2>&1; then loaded=1; fi
     ATTACH_ACTIVE=1
     ATTACH_SNAPSHOT_READY=1
     ATTACH_LOADED="$loaded"
@@ -973,21 +984,28 @@ attach_current() {
         return 1
     }
     if [[ ! -f "$AGENT" || -L "$AGENT" ]] || ! /usr/bin/cmp -s "$tmp/agent.plist" "$AGENT"; then changed=1; fi
-
-    if [[ "$changed" == 1 || "$loaded" == 0 ]]; then
-        if [[ "$changed" == 1 ]]; then
-            agent_kind="$(cat "$tmp/snap/agent.kind")"
-            if [[ "$agent_kind" == file || "$agent_kind" == symlink ]]; then
-                if ! snapshot_copy_atomic agent "$AGENT.previous"; then
-                    attach_fail "$domain" "$loaded" 'rift-install: could not preserve the previous Rift agent plist'
-                    return 1
-                fi
-            fi
-            if ! atomic_install_file "$tmp/agent.plist" "$AGENT" 644; then
-                attach_fail "$domain" "$loaded" 'rift-install: could not write the Rift agent plist'
+    if [[ "$changed" == 1 ]]; then
+        agent_kind="$(cat "$tmp/snap/agent.kind")"
+        if [[ "$agent_kind" == file || "$agent_kind" == symlink ]]; then
+            if ! snapshot_copy_atomic agent "$AGENT.previous"; then
+                attach_fail "$domain" "$loaded" 'rift-install: could not preserve the previous Rift agent plist'
                 return 1
             fi
         fi
+        if ! atomic_install_file "$tmp/agent.plist" "$AGENT" 644; then
+            attach_fail "$domain" "$loaded" 'rift-install: could not write the Rift agent plist'
+            return 1
+        fi
+    fi
+    if [[ "$offline" == 1 ]]; then
+        ATTACH_ACTIVE=0
+        ATTACH_SNAPSHOT_READY=0
+        echo "Rift agent configured for this account; no active GUI session (gui/$uid), so it will start at next login."
+        echo "If this build requests Accessibility, approve $APP/Contents/MacOS/rift after login."
+        return 0
+    fi
+
+    if [[ "$changed" == 1 || "$loaded" == 0 ]]; then
         if [[ "$loaded" == 1 ]]; then
             ATTACH_LAUNCHD_MUTATED=1
             if ! launchctl bootout "$service"; then
@@ -1110,6 +1128,99 @@ run_install() {
     fi
     attach_current "$APP_UPDATED" || rc=$?
     release_lock
+    return "$rc"
+}
+
+discover_other_accounts() {
+    local current_uid output line name uid home
+    OTHER_ACCOUNTS=()
+    current_uid="$(id -u)" || return 1
+    output="$(dscl . -list /Users UniqueID)" || return 1
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        name="${line%%[[:space:]]*}"
+        uid="${line##*[[:space:]]}"
+        [[ -n "$name" && -n "$uid" && "$name" != "$uid" ]] || continue
+        [[ "$uid" =~ ^[0-9]+$ ]] || continue
+        (( 10#$uid >= 500 && 10#$uid < 65535 )) || continue
+        [[ "$uid" != "$current_uid" ]] || continue
+        case "$name" in
+            _*|root|daemon|nobody) continue ;;
+        esac
+        [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
+        home="$(dscl . -read "/Users/$name" NFSHomeDirectory 2>/dev/null)" || continue
+        home="${home#NFSHomeDirectory:}"
+        home="${home#"${home%%[![:space:]]*}"}"
+        [[ -n "$home" && "$home" == /* && "$home" != /var/empty ]] || continue
+        [[ -d "$home" ]] || continue
+        OTHER_ACCOUNTS+=("$name|$uid|$home")
+    done <<< "$output"
+}
+
+prepare_attach_helper() {
+    local helper="$1"
+    /bin/mkdir -p "$helper/rift-app" || return 1
+    /usr/bin/install -m 644 "$DOTFILES_DIR/rift-app/signing.env" "$helper/rift-app/signing.env" || return 1
+    /bin/chmod 755 "$helper" "$helper/rift-app" || return 1
+    /usr/bin/install -m 755 "$DOTFILES_DIR/rift-install.sh" "$helper/rift-install.sh"
+}
+
+attach_other_accounts() {
+    local rc=0 account name home status
+    if ! discover_other_accounts; then
+        echo 'rift-install: could not discover local accounts with dscl' >&2
+        return 1
+    fi
+    if [[ "${#OTHER_ACCOUNTS[@]}" == 0 ]]; then
+        echo 'rift-install: no other local accounts found to attach'
+        return 0
+    fi
+    helper_root="$(/usr/bin/mktemp -d /tmp/rift-install.XXXXXX)" || {
+        helper_root=""
+        return 1
+    }
+    if ! prepare_attach_helper "$helper_root"; then
+        echo 'rift-install: could not prepare the per-account attach helper' >&2
+        return 1
+    fi
+    for account in "${OTHER_ACCOUNTS[@]}"; do
+        IFS='|' read -r name _ home <<< "$account"
+        if ! command -v sudo >/dev/null 2>&1; then
+            echo "rift-install: could not attach Rift for account $name: sudo is not available" >&2
+            rc=1
+            continue
+        fi
+        echo "Attaching Rift for account $name ($home) ..."
+        if sudo -u "$name" -H /usr/bin/env \
+            "HOME=$home" "USER=$name" "LOGNAME=$name" "TMPDIR=/tmp" \
+            "RIFT_ATTACH_OFFLINE_OK=1" "RIFT_APPLICATIONS_DIR=$APPLICATIONS_DIR" \
+            "$helper_root/rift-install.sh" --attach; then
+            echo "Rift attached for account $name."
+        else
+            status=$?
+            echo "rift-install: could not attach Rift for account $name (exit $status)" >&2
+            rc=1
+        fi
+    done
+    return "$rc"
+}
+
+run_all_accounts() {
+    local rc=0
+    if ! run_install; then
+        echo 'rift-install: the current account install or attach failed' >&2
+        rc=1
+    fi
+    if [[ "$DRY_RUN" == 1 ]]; then
+        return "$rc"
+    fi
+    if ! valid_app_any_rev "$APP"; then
+        echo "rift-install: no valid Rift Fork.app is installed at $APP; other accounts were not attached" >&2
+        return 1
+    fi
+    if ! attach_other_accounts; then
+        rc=1
+    fi
     return "$rc"
 }
 
@@ -1280,6 +1391,10 @@ cleanup() {
         fi
         stage_root=""
     fi
+    if [[ -n "${helper_root:-}" ]]; then
+        /bin/rm -rf -- "$helper_root" || true
+        helper_root=""
+    fi
     if [[ -n "${tmp:-}" ]]; then
         /bin/rm -rf -- "$tmp" || true
         tmp=""
@@ -1294,14 +1409,15 @@ main() {
         0:) mode=default ;;
         1:--update) mode=update ;;
         1:--attach) mode=attach ;;
+        1:--all-accounts) mode=all-accounts ;;
         1:--rollback) mode=rollback ;;
         1:--status) mode=status ;;
         1:-h|1:--help)
-            echo 'Usage: rift-install.sh [--update] [--attach] [--rollback] [--status]'
+            echo 'Usage: rift-install.sh [--update] [--attach] [--all-accounts] [--rollback] [--status]'
             return 0
             ;;
         *)
-            echo 'Usage: rift-install.sh [--update] [--attach] [--rollback] [--status]' >&2
+            echo 'Usage: rift-install.sh [--update] [--attach] [--all-accounts] [--rollback] [--status]' >&2
             return 2
             ;;
     esac
@@ -1325,6 +1441,7 @@ main() {
     case "$mode" in
         default|update) run_install ;;
         attach) attach_current 0 ;;
+        all-accounts) run_all_accounts ;;
         rollback) run_rollback ;;
     esac
 }

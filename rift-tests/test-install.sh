@@ -41,6 +41,10 @@ mode="${RIFT_TEST_LAUNCH_MODE:-}"
 printf '%s\n' "$*" >> "$home/.rift-launchctl.log"
 case "${1:-}" in
     print)
+        if [[ "${2:-}" =~ ^gui/[0-9]+$ ]]; then
+            [[ -f "$home/.rift-gui-session" ]] || exit 1
+            exit 0
+        fi
         [[ -f "$home/.rift-agent-loaded" ]] || exit 1
         ;;
     bootstrap)
@@ -172,9 +176,77 @@ SCRIPT
 
 cat > "$test_dir/commands/sudo" <<'SCRIPT'
 #!/bin/bash
-printf '%s\n' "$*" >> "${HOME:?}/.rift-sudo.log"
-echo 'sudo stub: unexpected privilege escalation' >&2
-exit 1
+set -euo pipefail
+home="${HOME:?}"
+printf '%s\n' "$*" >> "$home/.rift-sudo.log"
+if [[ "${RIFT_TEST_SUDO_MODE:-reject}" != allow ]]; then
+    echo 'sudo stub: unexpected privilege escalation' >&2
+    exit 1
+fi
+user=""
+args=("$@")
+cmd=()
+index=0
+while (( index < ${#args[@]} )); do
+    arg="${args[$index]}"
+    case "$arg" in
+        -u)
+            index=$((index + 1))
+            user="${args[$index]:-}"
+            ;;
+        -H) ;;
+        *)
+            cmd+=("${args[@]:index}")
+            break
+            ;;
+    esac
+    index=$((index + 1))
+done
+[[ -n "$user" && "${#cmd[@]}" -gt 0 ]] || { echo 'sudo stub: missing target command' >&2; exit 2; }
+if [[ -n "${RIFT_TEST_SUDO_FAIL_USER:-}" && "$user" == "$RIFT_TEST_SUDO_FAIL_USER" ]]; then
+    echo "sudo stub: authentication failed for $user" >&2
+    exit 1
+fi
+user_uid="$(awk -F '\t' -v user="$user" '$1 == user { print $2; exit }' "${RIFT_TEST_DS_USERS:?}")"
+[[ -n "$user_uid" ]] || { echo "sudo stub: unknown user $user" >&2; exit 2; }
+printf 'target=%s uid=%s\n' "$user" "$user_uid" >> "$home/.rift-sudo-targets.log"
+export RIFT_STUB_UID="$user_uid"
+exec "${cmd[@]}"
+SCRIPT
+
+cat > "$test_dir/commands/id" <<'SCRIPT'
+#!/bin/bash
+if [[ "${1:-}" == "-u" && "$#" -eq 1 && -n "${RIFT_STUB_UID:-}" ]]; then
+    printf '%s\n' "$RIFT_STUB_UID"
+    exit 0
+fi
+exec /usr/bin/id "$@"
+SCRIPT
+
+cat > "$test_dir/commands/dscl" <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+users="${RIFT_TEST_DS_USERS:?}"
+if [[ "${1:-}" == "." && "${2:-}" == "-list" && "${3:-}" == "/Users" && "${4:-}" == "UniqueID" && "$#" -eq 4 ]]; then
+    while IFS=$'\t' read -r name uid home; do
+        [[ -n "$name" ]] || continue
+        printf '%s %s\n' "$name" "$uid"
+    done < "$users"
+    exit 0
+fi
+if [[ "${1:-}" == "." && "${2:-}" == "-read" && "${4:-}" == "NFSHomeDirectory" && "$#" -eq 4 ]]; then
+    user="${3#/Users/}"
+    while IFS=$'\t' read -r name uid home; do
+        if [[ "$name" == "$user" ]]; then
+            printf 'NFSHomeDirectory: %s\n' "$home"
+            exit 0
+        fi
+    done < "$users"
+    echo "dscl stub: no such user $user" >&2
+    exit 1
+fi
+echo "dscl stub: unexpected arguments: $*" >&2
+exit 2
 SCRIPT
 
 cat > "$test_dir/commands/shasum" <<'SCRIPT'
@@ -207,7 +279,8 @@ exit 0
 SCRIPT
 
 chmod +x "$test_dir/commands/launchctl" "$test_dir/commands/curl" "$test_dir/commands/sudo" \
-    "$test_dir/commands/shasum" "$test_dir/commands/brew"
+    "$test_dir/commands/shasum" "$test_dir/commands/brew" "$test_dir/commands/id" \
+    "$test_dir/commands/dscl"
 
 cdhash_of() {
     /usr/bin/codesign -dv --verbose=4 "$1" 2>&1 | sed -n 's/^CDHash=//p'
@@ -248,7 +321,9 @@ make_app_fixture() {
     local short_revision="${revision:0:12}"
 
     rm -rf "$fixture"
-    mkdir -p "$app/Contents/MacOS"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    cp "$repo/rift-app/Resources/Rift.icns" "$app/Contents/Resources/Rift.icns"
+    cp "$repo/rift-app/Resources/Assets.car" "$app/Contents/Resources/Assets.car"
     [[ -n "$daemon_version" ]] || daemon_version="rift 0.8.2+$short_revision"
     [[ -n "$cli_version" ]] || cli_version="rift-cli 0.8.2+$short_revision"
     cat > "$fixture/main.c" <<C
@@ -273,6 +348,8 @@ C
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key><string>rift</string>
+    <key>CFBundleIconFile</key><string>Rift</string>
+    <key>CFBundleIconName</key><string>Rift</string>
     <key>CFBundleIdentifier</key><string>$bundle_id</string>
     <key>CFBundleName</key><string>Rift Fork</string>
     <key>CFBundlePackageType</key><string>APPL</string>
@@ -429,6 +506,17 @@ make_broken_copy missing_cli "$first"
 rm -f "$test_dir/fixtures/missing_cli/Rift Fork.app/Contents/MacOS/rift-cli"
 missing_cli="$test_dir/fixtures/missing_cli"
 
+make_broken_copy missing_icon "$first"
+rm -f "$test_dir/fixtures/missing_icon/Rift Fork.app/Contents/Resources/Rift.icns"
+missing_icon="$test_dir/fixtures/missing_icon"
+check 'fixture signed app includes the icon resources and plist keys' test \
+    "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$first/Rift Fork.app/Contents/Info.plist")" = Rift -a \
+    "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$first/Rift Fork.app/Contents/Info.plist")" = Rift -a \
+    -f "$first/Rift Fork.app/Contents/Resources/Rift.icns" -a \
+    ! -L "$first/Rift Fork.app/Contents/Resources/Rift.icns" -a \
+    -f "$first/Rift Fork.app/Contents/Resources/Assets.car" -a \
+    ! -L "$first/Rift Fork.app/Contents/Resources/Assets.car"
+
 make_release() {
     local root="$1" fixture="$2" revision="$3"
     local dir="$root/build-${revision:0:12}"
@@ -556,6 +644,9 @@ run_install() {
     local force_install="${FORCE_INSTALL:-}"
     local dry_run="${DRY_RUN:-}"
     local shasum_hold="${SHASUM_HOLD_UNLOCKED:-}"
+    local ds_users="${DS_USERS:-}"
+    local sudo_mode="${SUDO_MODE:-}"
+    local sudo_fail_user="${SUDO_FAIL_USER:-}"
     local -a env_args
 
     mkdir -p "$test_dir/accounts/$account" "$test_dir/tmp"
@@ -584,13 +675,17 @@ run_install() {
     [[ -z "$force_install" ]] || env_args+=("RIFT_FORCE_INSTALL=$force_install")
     [[ -z "$dry_run" ]] || env_args+=("RIFT_INSTALL_DRY_RUN=$dry_run")
     [[ -z "$shasum_hold" ]] || env_args+=("RIFT_TEST_SHASUM_HOLD_UNLOCKED=1")
+    [[ -z "$ds_users" ]] || env_args+=("RIFT_TEST_DS_USERS=$ds_users")
+    [[ -z "$sudo_mode" ]] || env_args+=("RIFT_TEST_SUDO_MODE=$sudo_mode")
+    [[ -z "$sudo_fail_user" ]] || env_args+=("RIFT_TEST_SUDO_FAIL_USER=$sudo_fail_user")
 
     (
         unset RIFT_APP_REQUIREMENT RIFT_DAEMON_REQUIREMENT RIFT_CLI_REQUIREMENT \
             RIFT_SWAP_REQUIREMENT RIFT_APP_SOURCE RIFT_SOURCE_REVISION \
             RIFT_FORCE_INSTALL RIFT_INSTALL_DRY_RUN RIFT_TEST_CURL_MODE \
             RIFT_TEST_LAUNCH_MODE RIFT_TEST_LEGACY_PROGRAM RIFT_TEST_LAUNCH_SIGNAL \
-            RIFT_TEST_SHASUM_HOLD_UNLOCKED
+            RIFT_TEST_SHASUM_HOLD_UNLOCKED RIFT_TEST_DS_USERS RIFT_TEST_SUDO_MODE \
+            RIFT_TEST_SUDO_FAIL_USER RIFT_STUB_UID
         cd "$test_dir"
         exec env "${env_args[@]}" "$installer" "$@"
     )
@@ -893,6 +988,12 @@ REQ_FIXTURE="$first" APPS_DIR="$main_apps" INSTALLER="$repo_first" \
     run_install work || fail 'first remote install failed'
 check 'first install creates the signed app at the fixed path' test -d "$main_app"
 check 'first install sets the bundle identifier' test "$(plist_raw "$main_app/Contents/Info.plist" CFBundleIdentifier)" = local.rift-fork
+check 'first install sets the icon plist keys' test \
+    "$(plist_raw "$main_app/Contents/Info.plist" CFBundleIconFile)" = Rift -a \
+    "$(plist_raw "$main_app/Contents/Info.plist" CFBundleIconName)" = Rift
+check 'first install includes regular icon resources' test \
+    -f "$main_app/Contents/Resources/Rift.icns" -a ! -L "$main_app/Contents/Resources/Rift.icns" -a \
+    -f "$main_app/Contents/Resources/Assets.car" -a ! -L "$main_app/Contents/Resources/Assets.car"
 check 'first install pins the app revision' test "$(app_revision "$main_app")" = "$first_revision"
 check 'first install installs a valid signed app' /usr/bin/codesign --verify --deep --strict "$main_app"
 check 'first install leaves no backup' test ! -e "$main_backup"
@@ -1107,6 +1208,7 @@ expect_local_failure 'app with mismatched daemon and CLI versions' "$mismatch" "
 expect_local_failure 'app built for the wrong architecture' "$wrong_arch" "$first_revision" "$second:$first:$wrong_arch"
 expect_local_failure 'app whose binary was modified after signing' "$mutated" "$first_revision" "$second:$first"
 expect_local_failure 'app missing its CLI binary' "$missing_cli" "$first_revision" "$second:$first"
+expect_local_failure 'app missing its icon resource' "$missing_icon" "$first_revision" "$second:$first:$missing_icon"
 expect_local_failure 'app that does not satisfy the pinned requirements' "$first" "$first_revision" "$second"
 expect_local_failure 'app whose swap helper fails' "$failing_swap" "$third_revision" "$second:$first:$failing_swap"
 check 'failed swap keeps the current app revision' test "$(app_revision "$main_app")" = "$second_revision"
@@ -2192,3 +2294,117 @@ if [[ "$race_old_status" == 0 ]]; then
 fi
 check_provenance 'concurrent update provenance survives old failed-rotation cleanup' \
     "$race_apps/.Rift Fork.app.release" "$third_revision" release "$third_sha"
+
+# --all-accounts discovers local human accounts and attaches them with a per-account helper copy.
+current_name="$(/usr/bin/id -un)"
+current_uid="$(/usr/bin/id -u)"
+all_apps="$test_dir/all-accounts-apps"
+mkdir -p "$all_apps"
+all_second_home="$test_dir/accounts/second-human"
+all_third_home="$test_dir/accounts/third-human"
+mkdir -p "$all_second_home" "$all_third_home"
+: > "$all_second_home/.rift-gui-session"
+all_ds_users="$test_dir/all-ds-users.tsv"
+{
+    printf '%s\t%s\t%s\n' "$current_name" "$current_uid" "$test_dir/accounts/all-current"
+    printf '%s\t%s\t%s\n' second-human 5101 "$all_second_home"
+    printf '%s\t%s\t%s\n' third-human 5102 "$all_third_home"
+    printf '%s\t%s\t%s\n' root 0 /var/root
+    printf '%s\t%s\t%s\n' daemon 1 /var/root
+    printf '%s\t%s\t%s\n' _windowserver 88 /var/empty
+    printf '%s\t%s\t%s\n' service-user 700 /var/empty
+    printf '%s\t%s\t%s\n' _hidden 5103 "$test_dir/accounts/_hidden"
+    printf '%s\t%s\t%s\n' missing-home 5104 "$test_dir/accounts/does-not-exist"
+    printf '%s\t%s\t%s\n' nobody 65534 /var/empty
+    printf '%s\t%s\t%s\n' high-uid 65535 "$test_dir/accounts/high-uid"
+} > "$all_ds_users"
+mkdir -p "$test_dir/accounts/_hidden" "$test_dir/accounts/high-uid"
+all_output="$test_dir/all-accounts.log"
+if ! APPS_DIR="$all_apps" APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" INSTALLER="$repo_first" CURL_MODE=offline \
+    DS_USERS="$all_ds_users" SUDO_MODE=allow \
+    run_install all-current --all-accounts > "$all_output" 2>&1; then
+    cat "$all_output" >&2
+    fail '--all-accounts did not attach all eligible local accounts'
+fi
+pass '--all-accounts installs the app and attaches local accounts without manual attach'
+check_agent_attached '--all-accounts attaches the current account' all-current "$all_apps/Rift Fork.app"
+check_agent_attached '--all-accounts attaches the active second account' second-human "$all_apps/Rift Fork.app"
+check_agent_attached '--all-accounts writes attach files for the no-session account' third-human "$all_apps/Rift Fork.app"
+check '--all-accounts writes the second account LaunchAgent in its own home' \
+    test "$(plist_raw "$all_second_home/Library/LaunchAgents/git.acsandmann.rift.plist" ProgramArguments.0)" = "$all_apps/Rift Fork.app/Contents/MacOS/rift"
+check '--all-accounts writes the no-session LaunchAgent in its own home' \
+    test "$(plist_raw "$all_third_home/Library/LaunchAgents/git.acsandmann.rift.plist" ProgramArguments.0)" = "$all_apps/Rift Fork.app/Contents/MacOS/rift"
+grep -Fq "bootstrap gui/5101 $all_second_home/Library/LaunchAgents/git.acsandmann.rift.plist" \
+    "$(account_launch_log second-human)" ||
+    fail '--all-accounts did not bootstrap the active second account in its gui domain'
+pass '--all-accounts reloads launchd in the active account gui domain'
+if grep -Eq '^(bootstrap|bootout|kickstart) ' "$(account_launch_log third-human)"; then
+    fail '--all-accounts mutated launchd for an account without a GUI session'
+fi
+pass '--all-accounts skips live launchd changes without a GUI session'
+grep -Fq 'no active GUI session (gui/5102)' "$all_output" ||
+    fail '--all-accounts did not report the pending login for the no-session account'
+grep -Fq 'will start at next login' "$all_output" ||
+    fail '--all-accounts did not give a clear pending-login message'
+pass '--all-accounts reports the pending login clearly for a no-session account'
+all_sudo_log="$(account_sudo_log all-current)"
+grep -Fq -- '-u second-human -H /usr/bin/env' "$all_sudo_log" ||
+    fail '--all-accounts did not run the second attach as the target user'
+grep -Fq -- '-u third-human -H /usr/bin/env' "$all_sudo_log" ||
+    fail '--all-accounts did not run the no-session attach as the target user'
+grep -Fq "HOME=$all_second_home" "$all_sudo_log" ||
+    fail '--all-accounts did not preserve the second account HOME'
+grep -Fq "HOME=$all_third_home" "$all_sudo_log" ||
+    fail '--all-accounts did not preserve the no-session account HOME'
+if grep -Eq -- '-u (root|daemon|_windowserver|_hidden|service-user|missing-home|nobody|high-uid) ' "$all_sudo_log"; then
+    fail '--all-accounts attempted to attach a filtered system or service account'
+fi
+pass '--all-accounts filters system and service accounts'
+grep -Fq 'rift-install.sh --attach' "$all_sudo_log" ||
+    fail '--all-accounts did not invoke target accounts with --attach'
+if grep -Fq -- '--all-accounts' "$all_sudo_log"; then
+    fail '--all-accounts recursively invoked --all-accounts for a target account'
+fi
+pass '--all-accounts invokes target accounts with --attach and never recurses'
+check '--all-accounts leaves no agent for filtered system accounts' \
+    test ! -e "$test_dir/accounts/_hidden/Library/LaunchAgents/git.acsandmann.rift.plist" -a \
+        ! -e "$test_dir/accounts/high-uid/Library/LaunchAgents/git.acsandmann.rift.plist"
+
+# --all-accounts reports per-account sudo and attach failures and exits nonzero.
+fail_apps="$test_dir/all-accounts-fail-apps"
+mkdir -p "$fail_apps"
+fail_denied_home="$test_dir/accounts/denied-human"
+fail_broken_home="$test_dir/accounts/broken-human"
+mkdir -p "$fail_denied_home" "$fail_broken_home"
+: > "$fail_denied_home/.rift-gui-session"
+: > "$fail_broken_home/.rift-gui-session"
+fail_ds_users="$test_dir/all-fail-ds-users.tsv"
+{
+    printf '%s\t%s\t%s\n' "$current_name" "$current_uid" "$test_dir/accounts/all-fail-current"
+    printf '%s\t%s\t%s\n' denied-human 5201 "$fail_denied_home"
+    printf '%s\t%s\t%s\n' broken-human 5202 "$fail_broken_home"
+} > "$fail_ds_users"
+chmod 555 "$fail_broken_home"
+fail_output="$test_dir/all-accounts-fail.log"
+if APPS_DIR="$fail_apps" APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" INSTALLER="$repo_first" CURL_MODE=offline \
+    DS_USERS="$fail_ds_users" SUDO_MODE=allow SUDO_FAIL_USER=denied-human \
+    run_install all-fail-current --all-accounts > "$fail_output" 2>&1; then
+    chmod 755 "$fail_broken_home"
+    cat "$fail_output" >&2
+    fail '--all-accounts succeeded despite per-account attach failures'
+fi
+chmod 755 "$fail_broken_home"
+pass '--all-accounts fails nonzero when an account cannot be attached'
+check '--all-accounts still attaches the current account before reporting errors' \
+    test -f "$(account_agent all-fail-current)"
+grep -Fq 'could not attach Rift for account denied-human' "$fail_output" ||
+    fail '--all-accounts did not report the sudo failure for denied-human'
+grep -Fq 'sudo stub: authentication failed for denied-human' "$fail_output" ||
+    fail '--all-accounts did not surface the sudo failure details'
+grep -Fq 'could not attach Rift for account broken-human' "$fail_output" ||
+    fail '--all-accounts did not report the attach failure for broken-human'
+grep -Fq -- '-u broken-human -H /usr/bin/env' "$(account_sudo_log all-fail-current)" ||
+    fail '--all-accounts stopped after the first failing account'
+pass '--all-accounts reports clear per-account sudo and attach errors and continues'
