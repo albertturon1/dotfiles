@@ -111,17 +111,20 @@ writes the wrapper `~/.local/bin/rift` (which starts or kickstarts the account's
 `rift-cli query workspaces` to check the connection.
 
 Updates run under the hidden lock `.Rift Fork.app.lock`, stage and verify a copy, atomically swap it into place
-and keep the lock through the current account's attach. A previous valid app is kept at the hidden
-`.Rift Fork.app.previous` for `--rollback`; an older backup is replaced only after the atomic swap succeeds. A
-pre-existing app that is invalid or from the legacy ad hoc build is moved to the hidden
+and keep the lock through the current account's attach. Provenance recovery is reconciled only while that lock is
+held, so a released lock keeps an old failure from overwriting a newer update's sidecar. A previous valid app is
+kept at the hidden `.Rift Fork.app.previous` for `--rollback`; an older backup is replaced only after the atomic
+swap succeeds. A pre-existing app that is invalid or from the legacy ad hoc build is moved to the hidden
 `.Rift Fork.app.legacy` recovery path and never silently deleted. There is no root helper and no transaction
 journal; the installer holds the lock for one operation and releases it on exit. An update never edits another
 account's LaunchAgent: other accounts keep the fixed path and pick up the new app at their next launch or login.
 A differing previous LaunchAgent is saved as `<agent>.previous` before being replaced. If attaching the
-current account fails or is interrupted, the installer restores the previous plist, wrapper and CLI link, then
-returns the loaded service to its previous state: it reloads the previous agent when one was loaded, or unloads
-the replacement and leaves no service when none was. If restarting an unchanged agent fails, a pending-restart
-marker makes the next attach retry the restart.
+current account fails or is interrupted, the installer restores the previous plist, wrapper and CLI link. If it
+had already changed launchd, it returns the loaded service to its previous state: when one was loaded it reloads
+the previous agent if its plist can be restored and otherwise leaves the running service loaded, and when none
+was loaded it unloads the replacement and leaves no service. A failure before any launchd change leaves the
+running service untouched. If restarting an unchanged agent fails, a pending-restart marker makes the next attach
+retry the restart.
 
 For the multi-account pilot, install or update once with administrator access, then run
 `./rift-install.sh --attach` in each additional account without administrator access. Each account has its own

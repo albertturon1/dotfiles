@@ -41,7 +41,7 @@ mode="${RIFT_TEST_LAUNCH_MODE:-}"
 printf '%s\n' "$*" >> "$home/.rift-launchctl.log"
 case "${1:-}" in
     print)
-        [[ -f "$home/.rift-agent-loaded" ]]
+        [[ -f "$home/.rift-agent-loaded" ]] || exit 1
         ;;
     bootstrap)
         if [[ "$mode" == transient && ! -e "$home/.rift-launchctl.retried" ]]; then
@@ -71,6 +71,11 @@ case "${1:-}" in
         : > "$home/.rift-agent-loaded"
         ;;
     bootout)
+        if [[ "$mode" == reject-bootout-once && ! -e "$home/.rift-bootout-retried" ]]; then
+            : > "$home/.rift-bootout-retried"
+            echo 'Bootout failed: permission denied' >&2
+            exit 1
+        fi
         rm -f "$home/.rift-agent-loaded" "$home/.rift-agent-loaded-plist"
         ;;
     kickstart)
@@ -172,6 +177,26 @@ echo 'sudo stub: unexpected privilege escalation' >&2
 exit 1
 SCRIPT
 
+cat > "$test_dir/commands/shasum" <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+if [[ "${RIFT_TEST_SHASUM_HOLD_UNLOCKED:-}" == 1 && -n "${HOME:-}" && -n "${RIFT_APPLICATIONS_DIR:-}" ]]; then
+    held="$HOME/.rift-shasum-held"
+    release="$HOME/.rift-shasum-release"
+    lock="$RIFT_APPLICATIONS_DIR/.Rift Fork.app.lock"
+    if [[ ! -e "$held" && -f "$lock" ]] &&
+        /usr/bin/perl -e 'use Fcntl qw(:flock); open(my $fh, "+<", $ARGV[0]) or exit 2; exit(flock($fh, LOCK_EX | LOCK_NB) ? 0 : 1);' "$lock"; then
+        : > "$held"
+        waited=0
+        while (( waited < 400 )) && [[ ! -e "$release" ]]; do
+            sleep 0.05
+            waited=$((waited + 1))
+        done
+    fi
+fi
+exec /usr/bin/shasum "$@"
+SCRIPT
+
 cat > "$test_dir/commands/brew" <<'SCRIPT'
 #!/bin/bash
 printf '%s\n' "$*" >> "${HOME:?}/.rift-brew.log"
@@ -182,7 +207,7 @@ exit 0
 SCRIPT
 
 chmod +x "$test_dir/commands/launchctl" "$test_dir/commands/curl" "$test_dir/commands/sudo" \
-    "$test_dir/commands/brew"
+    "$test_dir/commands/shasum" "$test_dir/commands/brew"
 
 cdhash_of() {
     /usr/bin/codesign -dv --verbose=4 "$1" 2>&1 | sed -n 's/^CDHash=//p'
@@ -530,6 +555,7 @@ run_install() {
     local launch_signal="${LAUNCH_SIGNAL:-}"
     local force_install="${FORCE_INSTALL:-}"
     local dry_run="${DRY_RUN:-}"
+    local shasum_hold="${SHASUM_HOLD_UNLOCKED:-}"
     local -a env_args
 
     mkdir -p "$test_dir/accounts/$account" "$test_dir/tmp"
@@ -557,12 +583,14 @@ run_install() {
     [[ -z "$launch_signal" ]] || env_args+=("RIFT_TEST_LAUNCH_SIGNAL=$launch_signal")
     [[ -z "$force_install" ]] || env_args+=("RIFT_FORCE_INSTALL=$force_install")
     [[ -z "$dry_run" ]] || env_args+=("RIFT_INSTALL_DRY_RUN=$dry_run")
+    [[ -z "$shasum_hold" ]] || env_args+=("RIFT_TEST_SHASUM_HOLD_UNLOCKED=1")
 
     (
         unset RIFT_APP_REQUIREMENT RIFT_DAEMON_REQUIREMENT RIFT_CLI_REQUIREMENT \
             RIFT_SWAP_REQUIREMENT RIFT_APP_SOURCE RIFT_SOURCE_REVISION \
             RIFT_FORCE_INSTALL RIFT_INSTALL_DRY_RUN RIFT_TEST_CURL_MODE \
-            RIFT_TEST_LAUNCH_MODE RIFT_TEST_LEGACY_PROGRAM RIFT_TEST_LAUNCH_SIGNAL
+            RIFT_TEST_LAUNCH_MODE RIFT_TEST_LEGACY_PROGRAM RIFT_TEST_LAUNCH_SIGNAL \
+            RIFT_TEST_SHASUM_HOLD_UNLOCKED
         cd "$test_dir"
         exec env "${env_args[@]}" "$installer" "$@"
     )
@@ -1487,6 +1515,85 @@ check 'rejected attach-only leaves the shared app provenance unchanged' \
     test "$(path_state "$recovery_apps/.Rift Fork.app.release")" = "$recovery_release_before"
 check_no_sudo 'rejected attach-only recovery' recovery2-user
 
+# Failure before any launchd change leaves a loaded legacy service and account files untouched.
+prelaunch_apps="$test_dir/prelaunch-apps"
+mkdir -p "$prelaunch_apps"
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$prelaunch_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install prelaunch-seed --update || fail 'prelaunch seed install failed'
+prelaunch_home="$test_dir/accounts/prelaunch-user"
+prelaunch_agent="$(account_agent prelaunch-user)"
+mkdir -p "$prelaunch_home/Library/LaunchAgents" "$prelaunch_home/.local/bin"
+cat > "$prelaunch_agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>Label</key><string>git.acsandmann.rift</string>
+    <key>ProgramArguments</key><array><string>$legacy_program</string></array>
+    <key>RunAtLoad</key><true/>
+</dict></plist>
+PLIST
+prelaunch_agent_snapshot="$test_dir/prelaunch-agent.snapshot"
+cp -p "$prelaunch_agent" "$prelaunch_agent_snapshot"
+prelaunch_wrapper="$prelaunch_home/.local/bin/rift"
+cat > "$prelaunch_wrapper" <<'SCRIPT'
+#!/bin/bash
+echo 'legacy prelaunch wrapper'
+SCRIPT
+chmod 755 "$prelaunch_wrapper"
+ln -s "$legacy_program" "$prelaunch_home/.local/bin/rift-cli"
+: > "$prelaunch_home/.rift-agent-loaded"
+cp "$prelaunch_agent_snapshot" "$prelaunch_home/.rift-agent-loaded-plist"
+printf 'not a directory\n' > "$prelaunch_home/Library/Logs"
+prelaunch_agent_state="$(path_state "$prelaunch_agent")"
+prelaunch_wrapper_state="$(path_state "$prelaunch_wrapper")"
+prelaunch_cli_state="$(path_state "$prelaunch_home/.local/bin/rift-cli")"
+if REQ_FIXTURE="$first" APPS_DIR="$prelaunch_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install prelaunch-user --attach \
+    > "$test_dir/prelaunch-attach.log" 2>&1; then
+    fail 'attach with a regular file at Library/Logs unexpectedly succeeded'
+fi
+pass 'attach failure before launchd changes makes the command fail'
+check 'pre-launchd attach failure restores the previous LaunchAgent' \
+    test "$(path_state "$prelaunch_agent")" = "$prelaunch_agent_state"
+check 'pre-launchd attach failure restores the previous wrapper' \
+    test "$(path_state "$prelaunch_wrapper")" = "$prelaunch_wrapper_state"
+check 'pre-launchd attach failure restores the previous CLI link' \
+    test "$(path_state "$prelaunch_home/.local/bin/rift-cli")" = "$prelaunch_cli_state"
+check 'pre-launchd attach failure leaves no previous agent copy' \
+    test ! -e "$prelaunch_agent.previous" -a ! -L "$prelaunch_agent.previous"
+check 'pre-launchd attach failure leaves the service loaded' \
+    test -f "$prelaunch_home/.rift-agent-loaded"
+check 'pre-launchd attach failure keeps the loaded legacy plist' \
+    cmp -s "$prelaunch_agent_snapshot" "$prelaunch_home/.rift-agent-loaded-plist"
+check 'pre-launchd attach failure does not restart or reload launchd' \
+    test "$(restart_count "$(account_launch_log prelaunch-user)")" = 0
+
+# A loaded service with no restorable plist is not booted out and left unloaded.
+noplist_apps="$test_dir/noplist-apps"
+mkdir -p "$noplist_apps"
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$noplist_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install noplist-seed --update || fail 'noplist seed install failed'
+noplist_home="$test_dir/accounts/noplist-user"
+mkdir -p "$noplist_home"
+: > "$noplist_home/.rift-agent-loaded"
+if REQ_FIXTURE="$first" APPS_DIR="$noplist_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline LAUNCH_MODE=reject-bootout-once \
+    run_install noplist-user --attach > "$test_dir/noplist-attach.log" 2>&1; then
+    fail 'attach with a loaded service and no restorable plist unexpectedly succeeded'
+fi
+pass 'attach with a loaded service and no restorable plist fails'
+check 'loaded service without restorable plist stays loaded' \
+    test -f "$noplist_home/.rift-agent-loaded"
+check 'loaded service without restorable plist is not double-booted-out' \
+    test "$(grep -c '^bootout ' "$(account_launch_log noplist-user)" || true)" = 1
+check 'failed no-plist attach leaves no LaunchAgent plist' \
+    test ! -e "$(account_agent noplist-user)" -a ! -L "$(account_agent noplist-user)"
+check 'failed no-plist attach leaves no wrapper' \
+    test ! -e "$noplist_home/.local/bin/rift" -a ! -L "$noplist_home/.local/bin/rift"
+check 'failed no-plist attach leaves no CLI link' \
+    test ! -e "$noplist_home/.local/bin/rift-cli" -a ! -L "$noplist_home/.local/bin/rift-cli"
+
 # An interrupt immediately after the atomic exchange preserves the previous active app in staging.
 interrupt_apps="$test_dir/interrupt-apps"
 mkdir -p "$interrupt_apps"
@@ -1947,6 +2054,7 @@ grep -Fxq "REVISION=$first_revision" "$rollback_recovery_apps/.Rift Fork.app.pre
     tmp="$rollback_recovery_tmp"
     stage_root=""
     stage_old=0
+    acquire_lock
     PROVENANCE_RECOVERY="rollback"
     cleanup
 ) > "$test_dir/rollback-recovery-cleanup.log" 2>&1 || true
@@ -1958,3 +2066,129 @@ check_provenance 'rollback provenance-phase cleanup writes matching app provenan
     "$rollback_recovery_apps/.Rift Fork.app.release" "$first_revision" local -
 check_provenance 'rollback provenance-phase cleanup writes matching backup provenance' \
     "$rollback_recovery_apps/.Rift Fork.app.previous.release" "$second_revision" local -
+
+# A normal failed rotation reconciles provenance under the lock and clears recovery state.
+clear_recovery_apps="$test_dir/clear-recovery-apps"
+mkdir -p "$clear_recovery_apps"
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$clear_recovery_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install clear-recovery-user --update || fail 'clear recovery seed first failed'
+APP_SOURCE="$second/Rift Fork.app" SOURCE_REV="$second_revision" \
+    REQ_FIXTURE="$first:$second" APPS_DIR="$clear_recovery_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install clear-recovery-user --update || fail 'clear recovery seed second failed'
+/usr/bin/chflags uchg "$clear_recovery_apps/.Rift Fork.app.previous"
+if ! (
+    export HOME="$test_dir/accounts/clear-recovery-user"
+    export RIFT_APPLICATIONS_DIR="$clear_recovery_apps"
+    export RIFT_APP_SOURCE="$third/Rift Fork.app"
+    export RIFT_SOURCE_REVISION="$third_revision"
+    export RIFT_APP_BUNDLE_ID=local.rift-fork
+    export RIFT_APP_REQUIREMENT="$(fixture_requirement app "$second:$third")"
+    export RIFT_DAEMON_REQUIREMENT="$(fixture_requirement daemon "$second:$third")"
+    export RIFT_CLI_REQUIREMENT="$(fixture_requirement cli "$second:$third")"
+    export RIFT_SWAP_REQUIREMENT="$(fixture_requirement swap "$second:$third")"
+    export PATH="$test_dir/commands:$PATH"
+    source "$repo_first/rift-install.sh"
+    tmp="$(mktemp -d "$test_dir/clear-recovery-tmp.XXXXXX")"
+    if run_install; then exit 1; fi
+    [[ -z "${PROVENANCE_RECOVERY:-}" ]]
+) > "$test_dir/clear-recovery.log" 2>&1; then
+    /usr/bin/chflags nouchg "$clear_recovery_apps/.Rift Fork.app.previous"
+    cat "$test_dir/clear-recovery.log" >&2
+    fail 'normal failed rotation left provenance recovery active'
+fi
+/usr/bin/chflags nouchg "$clear_recovery_apps/.Rift Fork.app.previous"
+pass 'normal failed rotation clears provenance recovery before releasing the lock'
+check_provenance 'normal failed rotation leaves matching app provenance' \
+    "$clear_recovery_apps/.Rift Fork.app.release" "$third_revision" local -
+check_provenance 'normal failed rotation leaves matching backup provenance' \
+    "$clear_recovery_apps/.Rift Fork.app.previous.release" "$first_revision" local -
+
+# Provenance recovery refuses to run without the install lock and leaves sidecars untouched.
+lockfree_tmp="$test_dir/lockfree-recovery-tmp"
+mkdir -p "$lockfree_tmp"
+cp "$rollback_recovery_apps/.Rift Fork.app.release" "$lockfree_tmp/rb.app.prov"
+cp "$rollback_recovery_apps/.Rift Fork.app.previous.release" "$lockfree_tmp/rb.backup.prov"
+cp "$lockfree_tmp/rb.backup.prov" "$rollback_recovery_apps/.Rift Fork.app.release"
+cp "$rollback_recovery_apps/.Rift Fork.app.release" "$test_dir/lockfree-stale.expected"
+if (
+    export HOME="$test_dir/accounts/rollback-recovery-user"
+    export RIFT_APPLICATIONS_DIR="$rollback_recovery_apps"
+    source "$repo_first/rift-install.sh"
+    tmp="$lockfree_tmp"
+    lock_held=0
+    PROVENANCE_RECOVERY="rollback"
+    reconcile_provenance_state rollback
+) > "$test_dir/lockfree-reconcile.log" 2>&1; then
+    fail 'provenance reconciliation succeeded without the lock'
+fi
+pass 'provenance reconciliation refuses to run without the lock'
+check 'lock-free reconciliation leaves the stale sidecar untouched' \
+    cmp -s "$test_dir/lockfree-stale.expected" "$rollback_recovery_apps/.Rift Fork.app.release"
+(
+    export HOME="$test_dir/accounts/rollback-recovery-user"
+    export RIFT_APPLICATIONS_DIR="$rollback_recovery_apps"
+    source "$repo_first/rift-install.sh"
+    tmp="$lockfree_tmp"
+    stage_root=""
+    stage_old=0
+    lock_held=0
+    PROVENANCE_RECOVERY="rollback"
+    cleanup
+) > "$test_dir/lockfree-cleanup.log" 2>&1 || true
+check 'lock-free cleanup leaves the stale sidecar untouched' \
+    cmp -s "$test_dir/lockfree-stale.expected" "$rollback_recovery_apps/.Rift Fork.app.release"
+check 'lock-free cleanup reports skipped provenance reconciliation' \
+    grep -Fq 'skipping provenance reconciliation because the install lock is not held' \
+    "$test_dir/lockfree-cleanup.log"
+
+# A failed rotation's stale cleanup cannot overwrite a concurrent update's sidecar.
+race_apps="$test_dir/race-apps"
+mkdir -p "$race_apps"
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$race_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install race-user --update || fail 'race seed first failed'
+APP_SOURCE="$second/Rift Fork.app" SOURCE_REV="$second_revision" \
+    REQ_FIXTURE="$first:$second" APPS_DIR="$race_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install race-user --update || fail 'race seed second failed'
+race_home="$test_dir/accounts/race-user"
+race_held="$race_home/.rift-shasum-held"
+race_release="$race_home/.rift-shasum-release"
+rm -f "$race_held" "$race_release"
+/usr/bin/chflags uchg "$race_apps/.Rift Fork.app.previous"
+(
+    APP_SOURCE="$third/Rift Fork.app" SOURCE_REV="$third_revision" \
+        REQ_FIXTURE="$second:$third" APPS_DIR="$race_apps" INSTALLER="$repo_first" \
+        CURL_MODE=offline SHASUM_HOLD_UNLOCKED=1 \
+        run_install race-user --update
+) > "$test_dir/race-fail.log" 2>&1 &
+race_old_pid=$!
+waited=0
+while (( waited < 200 )) && [[ ! -e "$race_held" ]] && kill -0 "$race_old_pid" 2>/dev/null; do
+    sleep 0.05
+    waited=$((waited + 1))
+done
+if [[ -e "$race_held" ]]; then
+    pass 'failed rotation paused in lock-free cleanup for the concurrent update'
+else
+    pass 'failed rotation left no lock-free provenance work to pause'
+fi
+if ! REQ_FIXTURE="$second:$third" APPS_DIR="$race_apps" INSTALLER="$repo_third" \
+    RELEASE_PIN="$pin_third" TEST_RELEASES="$happy_releases" \
+    run_install race-user --update > "$test_dir/race-concurrent.log" 2>&1; then
+    : > "$race_release"
+    wait "$race_old_pid" 2>/dev/null || true
+    /usr/bin/chflags nouchg "$race_apps/.Rift Fork.app.previous"
+    cat "$test_dir/race-concurrent.log" >&2
+    fail 'concurrent update failed during provenance race test'
+fi
+: > "$race_release"
+race_old_status=0
+wait "$race_old_pid" || race_old_status=$?
+/usr/bin/chflags nouchg "$race_apps/.Rift Fork.app.previous"
+if [[ "$race_old_status" == 0 ]]; then
+    cat "$test_dir/race-fail.log" >&2
+    fail 'failed rotation unexpectedly succeeded during provenance race test'
+fi
+check_provenance 'concurrent update provenance survives old failed-rotation cleanup' \
+    "$race_apps/.Rift Fork.app.release" "$third_revision" release "$third_sha"

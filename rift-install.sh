@@ -44,6 +44,8 @@ ATTACH_ACTIVE=0
 ATTACH_SNAPSHOT_READY=0
 ATTACH_LOADED=0
 ATTACH_DOMAIN=""
+ATTACH_LAUNCHD_MUTATED=0
+RESTORE_AGENT_OK=0
 PROVENANCE_RECOVERY=""
 
 validate_applications_dir() {
@@ -188,6 +190,10 @@ reconcile_provenance_file() {
 
 reconcile_provenance_state() {
     local mode="$1" rc=0
+    if [[ "${lock_held:-0}" != 1 ]]; then
+        echo 'rift-install: refusing to reconcile provenance without the install lock' >&2
+        return 1
+    fi
     [[ -n "${tmp:-}" && -d "$tmp" ]] || return 0
     case "$mode" in
         install)
@@ -215,6 +221,23 @@ reconcile_provenance_state() {
             ;;
     esac
     return "$rc"
+}
+
+reconcile_recovery_provenance() {
+    local mode="${PROVENANCE_RECOVERY:-}"
+    [[ -n "$mode" ]] || return 0
+    if [[ "${lock_held:-0}" != 1 ]]; then
+        echo 'rift-install: skipping provenance reconciliation because the install lock is not held' >&2
+        PROVENANCE_RECOVERY=""
+        return 0
+    fi
+    if ! reconcile_provenance_state "$mode"; then
+        echo 'rift-install: could not reconcile recovery provenance' >&2
+        PROVENANCE_RECOVERY=""
+        return 1
+    fi
+    PROVENANCE_RECOVERY=""
+    return 0
 }
 
 installed_matches() {
@@ -404,8 +427,13 @@ acquire_lock() {
 
 release_lock() {
     if [[ "${lock_held:-0}" == 1 ]]; then
+        if [[ -n "${PROVENANCE_RECOVERY:-}" ]]; then
+            reconcile_recovery_provenance || true
+        fi
         exec 9<&- || true
         lock_held=0
+    elif [[ -n "${PROVENANCE_RECOVERY:-}" ]]; then
+        reconcile_recovery_provenance || true
     fi
 }
 
@@ -450,6 +478,7 @@ preserve_install_failure() {
     if ! reconcile_provenance_state install; then
         echo 'rift-install: could not reconcile recovery provenance' >&2
     fi
+    PROVENANCE_RECOVERY=""
     echo "rift-install: the previous app is preserved at $stage_root/Rift Fork.app" >&2
     stage_old=1
 }
@@ -758,11 +787,23 @@ snapshot_copy_atomic() {
 
 restore_attach_snapshots() {
     local rc=0
+    RESTORE_AGENT_OK=0
     restore_user_path wrapper "$BIN_DIR/rift" || rc=1
     restore_user_path cli "$BIN_DIR/rift-cli" || rc=1
-    restore_user_path agent "$AGENT" || rc=1
+    if restore_user_path agent "$AGENT"; then RESTORE_AGENT_OK=1; else rc=1; fi
     restore_user_path agent_previous "$AGENT.previous" || rc=1
     return "$rc"
+}
+
+previous_agent_restorable() {
+    local kind
+    [[ "${RESTORE_AGENT_OK:-0}" == 1 && -n "${tmp:-}" ]] || return 1
+    kind="$(cat "$tmp/snap/agent.kind" 2>/dev/null)" || return 1
+    case "$kind" in
+        file) [[ -f "$tmp/snap/agent.file" ]] ;;
+        symlink) [[ -f "$tmp/snap/agent.target" && -L "$AGENT" ]] ;;
+        *) return 1 ;;
+    esac
 }
 
 bootstrap_agent() {
@@ -802,21 +843,38 @@ recover_attach_state() {
         echo 'rift-install: could not restore all previous Rift account files' >&2
         rc=1
     fi
-    if [[ "$loaded" == 1 ]]; then
-        if launchctl print "$service" >/dev/null 2>&1; then
-            launchctl bootout "$service" >/dev/null 2>&1 || true
-        fi
-        if ! reattach_previous_agent "$domain"; then
-            rc=1
-        fi
-    elif launchctl print "$service" >/dev/null 2>&1; then
-        if ! launchctl bootout "$service" >/dev/null 2>&1; then
-            echo 'rift-install: could not unload the replacement Rift agent' >&2
-            rc=1
+    if [[ "${ATTACH_LAUNCHD_MUTATED:-0}" == 1 ]]; then
+        if [[ "$loaded" == 1 ]]; then
+            if ! previous_agent_restorable; then
+                echo 'rift-install: the previous Rift agent plist cannot be restored; leaving the current service loaded' >&2
+                rc=1
+            else
+                if launchctl print "$service" >/dev/null 2>&1; then
+                    if ! launchctl bootout "$service" >/dev/null 2>&1; then
+                        echo 'rift-install: could not unload the Rift agent before restoring the previous one' >&2
+                        rc=1
+                    fi
+                fi
+                if launchctl print "$service" >/dev/null 2>&1; then
+                    echo 'rift-install: the Rift agent is still loaded; cannot restore the previous agent' >&2
+                    rc=1
+                elif ! reattach_previous_agent "$domain"; then
+                    rc=1
+                fi
+            fi
+        elif launchctl print "$service" >/dev/null 2>&1; then
+            if ! launchctl bootout "$service" >/dev/null 2>&1; then
+                echo 'rift-install: could not unload the replacement Rift agent' >&2
+                rc=1
+            fi
         fi
     fi
     ATTACH_ACTIVE=0
     ATTACH_SNAPSHOT_READY=0
+    ATTACH_LAUNCHD_MUTATED=0
+    ATTACH_LOADED=0
+    ATTACH_DOMAIN=""
+    RESTORE_AGENT_OK=0
     return "$rc"
 }
 
@@ -892,6 +950,7 @@ attach_current() {
     ATTACH_SNAPSHOT_READY=1
     ATTACH_LOADED="$loaded"
     ATTACH_DOMAIN="$domain"
+    ATTACH_LAUNCHD_MUTATED=0
     /bin/mkdir -p "$BIN_DIR" "$(dirname "$AGENT")" "$LOG_DIR" || {
         attach_fail "$domain" "$loaded" 'rift-install: could not create Rift account directories'
         return 1
@@ -930,6 +989,7 @@ attach_current() {
             fi
         fi
         if [[ "$loaded" == 1 ]]; then
+            ATTACH_LAUNCHD_MUTATED=1
             if ! launchctl bootout "$service"; then
                 attach_fail "$domain" "$loaded" 'rift-install: could not unload the existing Rift agent'
                 return 1
@@ -939,6 +999,7 @@ attach_current() {
             attach_fail "$domain" "$loaded" 'rift-install: could not stop the unmanaged Rift process'
             return 1
         fi
+        ATTACH_LAUNCHD_MUTATED=1
         if ! bootstrap_agent "$domain"; then
             attach_fail "$domain" "$loaded" 'rift-install: could not start the Rift agent'
             return 1
@@ -1070,6 +1131,7 @@ rollback_failed() {
     if ! reconcile_provenance_state "$mode"; then
         echo 'rift-install: could not reconcile the previous provenance after a rollback failure' >&2
     fi
+    PROVENANCE_RECOVERY=""
 }
 
 run_rollback() {
@@ -1209,11 +1271,7 @@ cleanup() {
     local rc=$?
     trap - EXIT INT TERM
     recover_attach_on_exit || true
-    if [[ -n "${PROVENANCE_RECOVERY:-}" ]]; then
-        if ! reconcile_provenance_state "$PROVENANCE_RECOVERY"; then
-            echo 'rift-install: could not reconcile recovered provenance' >&2
-        fi
-    fi
+    reconcile_recovery_provenance || true
     if [[ -n "${stage_root:-}" ]]; then
         if [[ "${stage_old:-0}" == 1 ]]; then
             echo "rift-install: the previous app and staged files are preserved at $stage_root" >&2
