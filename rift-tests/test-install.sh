@@ -306,6 +306,43 @@ C
     cdhash_of "$app/Contents/MacOS/rift-swap" > "$fixture/swap.cdhash"
 }
 
+make_interrupting_swap_fixture() {
+    local name="$1" source="$2"
+    local fixture="$test_dir/fixtures/$name"
+    local app="$fixture/Rift Fork.app"
+    rm -rf "$fixture"
+    mkdir -p "$fixture"
+    cp -R "$source/Rift Fork.app" "$app"
+    cp "$source/app.cdhash" "$source/daemon.cdhash" "$source/cli.cdhash" "$fixture/"
+    cat > "$fixture/interrupting-swap.c" <<'C'
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    if (argc != 3) return 2;
+    if (renamex_np(argv[1], argv[2], RENAME_SWAP) != 0) {
+        fprintf(stderr, "rift-swap: %s\n", strerror(errno));
+        return 1;
+    }
+    kill(getppid(), SIGTERM);
+    return 0;
+}
+C
+    /usr/bin/clang -O2 -Wall -Wextra -arch arm64 \
+        -o "$app/Contents/MacOS/rift-swap" "$fixture/interrupting-swap.c"
+    /usr/bin/codesign --force --sign - --identifier local.rift-fork.swap \
+        "$app/Contents/MacOS/rift-swap" >/dev/null 2>&1
+    /usr/bin/codesign --force --sign - --identifier local.rift-fork \
+        "$app" >/dev/null 2>&1
+    /usr/bin/codesign --verify --deep --strict "$app" >/dev/null 2>&1 ||
+        fail "fixture $name is not a valid signed app"
+    cdhash_of "$app" > "$fixture/app.cdhash"
+    cdhash_of "$app/Contents/MacOS/rift-swap" > "$fixture/swap.cdhash"
+}
+
 make_app_fixture first "$first_revision"
 make_app_fixture second "$second_revision"
 make_app_fixture third "$third_revision"
@@ -335,6 +372,9 @@ wrong_arch="$test_dir/fixtures/wrong_arch"
 
 make_failing_swap_fixture failing_swap "$third"
 failing_swap="$test_dir/fixtures/failing_swap"
+
+make_interrupting_swap_fixture interrupt_swap "$third"
+interrupt_swap="$test_dir/fixtures/interrupt_swap"
 
 make_broken_copy mutated "$first"
 printf 'x' >> "$test_dir/fixtures/mutated/Rift Fork.app/Contents/MacOS/rift"
@@ -568,14 +608,25 @@ tree_digest() {
     ) | shasum -a 256 | awk '{print $1}'
 }
 
+app_content_digest() {
+    (cd "$1" && find . -type f -print | LC_ALL=C sort | while IFS= read -r file; do
+        printf '%s ' "$file"
+        shasum -a 256 "$file" | awk '{print $1}'
+    done) | shasum -a 256 | awk '{print $1}'
+}
+
 check_provenance() {
     local description="$1" path="$2" expected_revision="$3"
     local expected_source="$4" expected_pin="$5"
-    local line count=0 seen_revision=0 seen_source=0 seen_pin=0
-    local revision="" provenance_source="" pin=""
+    local line count=0 seen_revision=0 seen_source=0 seen_pin=0 seen_digest=0
+    local revision="" provenance_source="" pin="" digest="" app_path=""
     if [[ ! -f "$path" || -L "$path" ]]; then
         fail "$description: missing provenance file $path"
     fi
+    case "$(basename "$path")" in
+        .Rift\ Fork.app.release) app_path="$(dirname "$path")/Rift Fork.app" ;;
+        .Rift\ Fork.app.previous.release) app_path="$(dirname "$path")/.Rift Fork.app.previous" ;;
+    esac
     while IFS= read -r line || [[ -n "$line" ]]; do
         count=$((count + 1))
         case "$line" in
@@ -591,17 +642,25 @@ check_provenance() {
                 seen_pin=$((seen_pin + 1))
                 pin="${line#PIN_SHA256=}"
                 ;;
+            APP_SHA256=*)
+                seen_digest=$((seen_digest + 1))
+                digest="${line#APP_SHA256=}"
+                ;;
             *)
                 fail "$description: unexpected provenance line in $path: $line"
                 ;;
         esac
     done < "$path"
-    if (( count != 3 || seen_revision != 1 || seen_source != 1 || seen_pin != 1 )); then
+    if (( count != 4 || seen_revision != 1 || seen_source != 1 || seen_pin != 1 || seen_digest != 1 )); then
         fail "$description: malformed provenance in $path"
     fi
     if [[ "$revision" != "$expected_revision" || "$provenance_source" != "$expected_source" || "$pin" != "$expected_pin" ]]; then
         cat "$path" >&2
         fail "$description: provenance mismatch in $path (expected REVISION=$expected_revision SOURCE=$expected_source PIN_SHA256=$expected_pin)"
+    fi
+    if [[ -n "$app_path" && -d "$app_path" && "$digest" != "$(app_content_digest "$app_path")" ]]; then
+        cat "$path" >&2
+        fail "$description: provenance digest does not match $app_path"
     fi
     pass "$description"
 }
@@ -1405,6 +1464,130 @@ check 'rejected attach-only leaves the shared app unchanged' \
 check 'rejected attach-only leaves the shared app provenance unchanged' \
     test "$(path_state "$recovery_apps/.Rift Fork.app.release")" = "$recovery_release_before"
 check_no_sudo 'rejected attach-only recovery' recovery2-user
+
+# An interrupt immediately after the atomic exchange preserves the previous active app in staging.
+interrupt_apps="$test_dir/interrupt-apps"
+mkdir -p "$interrupt_apps"
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$interrupt_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install interrupt-user --update || fail 'interrupt test seed failed'
+if APP_SOURCE="$interrupt_swap/Rift Fork.app" SOURCE_REV="$third_revision" \
+    REQ_FIXTURE="$first:$interrupt_swap" APPS_DIR="$interrupt_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install interrupt-user --update > "$test_dir/interrupt.log" 2>&1; then
+    fail 'interrupted update unexpectedly succeeded'
+fi
+pass 'interrupted update exits with a failure status'
+check 'interrupted exchange leaves the new fixed app in place' \
+    test "$(app_revision "$interrupt_apps/Rift Fork.app")" = "$third_revision"
+interrupt_stage="$(find "$interrupt_apps" -mindepth 1 -maxdepth 1 -type d -name '.rift-staging.*' | head -n 1)"
+[[ -n "$interrupt_stage" ]] || fail 'interrupted exchange did not preserve a staging directory'
+check 'interrupted exchange preserves the previous active app in staging' \
+    test "$(app_revision "$interrupt_stage/Rift Fork.app")" = "$first_revision"
+check 'interrupted exchange preserves the previous app provenance in staging' \
+    check_provenance 'preserved recovery provenance' "$interrupt_stage/Rift Fork.app.release" "$first_revision" local -
+check 'interrupted exchange leaves a pending restart marker' \
+    test -f "$(account_restart_marker interrupt-user)"
+rm -rf -- "$interrupt_stage"
+
+# A stale provenance sidecar cannot authorize a different same-revision payload.
+immutable_apps="$test_dir/immutable-apps"
+mkdir -p "$immutable_apps"
+REQ_FIXTURE="$first:$first_alt" APPS_DIR="$immutable_apps" INSTALLER="$repo_first" \
+    RELEASE_PIN="$pin_first_alt" TEST_RELEASES="$alt_releases" \
+    run_install immutable-user --update || fail 'immutable sidecar setup failed'
+/usr/bin/chflags uchg "$immutable_apps/.Rift Fork.app.release"
+if REQ_FIXTURE="$first:$first_alt" APPS_DIR="$immutable_apps" INSTALLER="$repo_first" \
+    RELEASE_PIN="$pin_first" TEST_RELEASES="$happy_releases" \
+    run_install immutable-user --update > "$test_dir/immutable-update.log" 2>&1; then
+    /usr/bin/chflags nouchg "$immutable_apps/.Rift Fork.app.release"
+    fail 'update with an immutable provenance sidecar unexpectedly succeeded'
+fi
+/usr/bin/chflags nouchg "$immutable_apps/.Rift Fork.app.release"
+pass 'update with an immutable provenance sidecar fails'
+check 'failed provenance update leaves the new payload at the fixed path' \
+    test "$(tree_digest "$immutable_apps/Rift Fork.app")" = "$first_tree"
+check 'failed provenance update leaves the stale sidecar revision' \
+    grep -Fxq "REVISION=$first_revision" "$immutable_apps/.Rift Fork.app.release"
+immutable_curl_before="$(log_line_count "$(account_curl_log immutable-user)")"
+if REQ_FIXTURE="$first:$first_alt" APPS_DIR="$immutable_apps" INSTALLER="$repo_first" \
+    RELEASE_PIN="$pin_first" TEST_RELEASES="$happy_releases" CURL_MODE=offline \
+    run_install immutable-user --update > "$test_dir/immutable-offline.log" 2>&1; then
+    fail 'stale sidecar authorized a different payload offline'
+fi
+pass 'stale sidecar does not authorize a different payload offline'
+REQ_FIXTURE="$first:$first_alt" APPS_DIR="$immutable_apps" INSTALLER="$repo_first" \
+    RELEASE_PIN="$pin_first" TEST_RELEASES="$happy_releases" \
+    run_install immutable-user --update || fail 'stale sidecar repair update failed'
+check 'stale sidecar repair downloads the pinned payload' \
+    test "$(log_line_count "$(account_curl_log immutable-user)")" -gt "$immutable_curl_before"
+check_provenance 'stale sidecar repair rewrites matching provenance' \
+    "$immutable_apps/.Rift Fork.app.release" "$first_revision" release "$first_sha"
+
+# A failed backup rotation records a pending restart, so a same-pin retry restarts the daemon.
+rotation_apps="$test_dir/rotation-apps"
+mkdir -p "$rotation_apps"
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$rotation_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install rotation-user --update || fail 'rotation seed install failed'
+APP_SOURCE="$second/Rift Fork.app" SOURCE_REV="$second_revision" \
+    REQ_FIXTURE="$first:$second" APPS_DIR="$rotation_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install rotation-user --update || fail 'rotation second install failed'
+/usr/bin/chflags uchg "$rotation_apps/.Rift Fork.app.previous"
+if APP_SOURCE="$third/Rift Fork.app" SOURCE_REV="$third_revision" \
+    REQ_FIXTURE="$second:$third" APPS_DIR="$rotation_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install rotation-user --update > "$test_dir/rotation-fail.log" 2>&1; then
+    /usr/bin/chflags nouchg "$rotation_apps/.Rift Fork.app.previous"
+    fail 'backup rotation failure unexpectedly succeeded'
+fi
+/usr/bin/chflags nouchg "$rotation_apps/.Rift Fork.app.previous"
+pass 'immutable backup makes rotation fail'
+check 'failed rotation leaves the new app at the fixed path' \
+    test "$(app_revision "$rotation_apps/Rift Fork.app")" = "$third_revision"
+check 'failed rotation preserves the previous active app in staging' \
+    test -n "$(find "$rotation_apps" -mindepth 1 -maxdepth 1 -type d -name '.rift-staging.*' -print -quit)"
+check 'failed rotation records a pending restart marker' \
+    test -f "$(account_restart_marker rotation-user)"
+rotation_restarts_before="$(restart_count "$(account_launch_log rotation-user)")"
+APP_SOURCE="$third/Rift Fork.app" SOURCE_REV="$third_revision" \
+    REQ_FIXTURE="$second:$third" APPS_DIR="$rotation_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install rotation-user --update || fail 'same-pin retry after rotation failure failed'
+check 'same-pin retry restarts the pending agent' \
+    test "$(restart_count "$(account_launch_log rotation-user)")" -gt "$rotation_restarts_before"
+check 'same-pin retry clears the pending restart marker' \
+    test ! -e "$(account_restart_marker rotation-user)"
+check 'same-pin retry starts the installed revision' \
+    test "$(tail -n 1 "$(account_started_log rotation-user)")" = "rift 0.8.2+${third_revision:0:12}"
+
+# Apostrophe paths work through the JSON plist writer; symlinked CLI directories are replaced, not followed.
+quote_apps="$test_dir/Alice's Apps"
+mkdir -p "$quote_apps"
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$quote_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install quote-user --update || fail 'apostrophe applications path install failed'
+quote_agent="$(account_agent quote-user)"
+check 'apostrophe path installs the app' test "$(app_revision "$quote_apps/Rift Fork.app")" = "$first_revision"
+check 'apostrophe path is written verbatim to the LaunchAgent' \
+    test "$(plist_raw "$quote_agent" ProgramArguments.0)" = "$quote_apps/Rift Fork.app/Contents/MacOS/rift"
+check 'apostrophe path CLI link targets the app' \
+    test "$(readlink "$(account_bin quote-user)/rift-cli")" = "$quote_apps/Rift Fork.app/Contents/MacOS/rift-cli"
+
+symlink_apps="$test_dir/symlink-apps"
+mkdir -p "$symlink_apps"
+APP_SOURCE="$first/Rift Fork.app" SOURCE_REV="$first_revision" \
+    REQ_FIXTURE="$first" APPS_DIR="$symlink_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install symlink-seed --update || fail 'symlink CLI seed install failed'
+symlink_home="$(account_home symlink-user)"
+old_cli_dir="$test_dir/old-cli-dir"
+mkdir -p "$symlink_home/.local/bin" "$old_cli_dir"
+ln -s "$old_cli_dir" "$symlink_home/.local/bin/rift-cli"
+REQ_FIXTURE="$first" APPS_DIR="$symlink_apps" INSTALLER="$repo_first" \
+    CURL_MODE=offline run_install symlink-user --attach || fail 'symlink CLI attach failed'
+check 'symlink to a directory is replaced by the app CLI link' \
+    test -L "$symlink_home/.local/bin/rift-cli"
+check 'replaced directory symlink points at the app CLI' \
+    test "$(readlink "$symlink_home/.local/bin/rift-cli")" = "$symlink_apps/Rift Fork.app/Contents/MacOS/rift-cli"
+check 'replacing a directory symlink does not write into the old directory' \
+    test -z "$(find "$old_cli_dir" -mindepth 1 -print -quit)"
 
 # Concurrent installers serialize on the shared applications lock and leave coherent state.
 concurrent_apps="$test_dir/concurrent-apps"

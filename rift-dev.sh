@@ -172,8 +172,8 @@ check_release_tag() {
     tag="build-$sha"
     release_tag_exists=0
     if ! out="$(fork ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" 2>/dev/null)"; then
-        echo "rift-dev: warning: could not check the remote tag $tag" >&2
-        return 0
+        echo "rift-dev: could not check the remote tag $tag; refusing to publish" >&2
+        return 1
     fi
     [[ -n "$out" ]] || return 0
     while IFS=$'\t' read -r oid ref; do
@@ -191,17 +191,6 @@ check_release_tag() {
     if [[ "$release_tag_exists" == 1 && -n "$tag_commit" && "$tag_commit" != "$full" ]]; then
         echo "rift-dev: remote tag $tag points at $tag_commit instead of $full" >&2
         return 1
-    fi
-}
-
-delete_unverified_release() {
-    local repo="$1" tag="$2"
-    if [[ "$release_tag_exists" == 0 ]]; then
-        gh release delete "$tag" --repo "$repo" --yes --cleanup-tag ||
-            echo "rift-dev: could not delete the unverified release $tag" >&2
-    else
-        gh release delete "$tag" --repo "$repo" --yes ||
-            echo "rift-dev: could not delete the unverified release $tag" >&2
     fi
 }
 
@@ -259,8 +248,7 @@ publish_build() {
     fi
     gh release edit "build-$sha" --repo "$repo" --draft=false || exit 1
     if ! verify_release "$url" "$full" "$asset"; then
-        echo "rift-dev: the published release build-$sha failed verification; deleting it" >&2
-        delete_unverified_release "$repo" "build-$sha"
+        echo "rift-dev: the published release build-$sha failed verification; inspect and remove it manually" >&2
         exit 1
     fi
     published_revision="$full"

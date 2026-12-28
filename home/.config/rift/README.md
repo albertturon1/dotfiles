@@ -17,7 +17,8 @@ pointing at the fixed app `/Applications/Rift Fork.app` and may need to approve 
 Rift is installed as one signed app bundle at `/Applications/Rift Fork.app`, with bundle identifier
 `local.rift-fork`. The app contains the daemon (signing identifier `local.rift-fork`), the CLI (signing
 identifier `local.rift-fork.cli`) and the small swap helper `rift-swap` (signing identifier
-`local.rift-fork.swap`) compiled from `rift-app/swap.c`. The Info.plist records the fork revision as
+`local.rift-fork.swap`) compiled from `rift-app/swap.c`; the daemon's embedded Info.plist also uses bundle
+identifier `local.rift-fork`. The Info.plist records the fork revision as
 `RiftBuildRevision`, and every release verifies exact, matching versions in the form `rift X.Y.Z+<rev12>` and
 `rift-cli X.Y.Z+<rev12>` on arm64; a `.dirty` or extra version suffix is rejected.
 
@@ -38,9 +39,9 @@ signing settings. Never commit private keys or key backups.
 
 ## The fork
 
-The fork is the submodule `vendor/rift`: its `dotfiles` branch is ONE commit on top of upstream Rift, in the Rift fork
-repository on GitHub. It is also the working copy: change code there, run `./rift-dev.sh test`, then
-`git -C vendor/rift commit --amend` (never a second commit, that keeps every rebase to one conflict at most).
+The fork is the submodule `vendor/rift`: its `dotfiles` branch adds local commits on top of upstream Rift, in the
+Rift fork repository on GitHub. It is also the working copy: change code there, run `./rift-dev.sh test`, and
+commit the fork changes there; keep local commits focused so `./rift-dev.sh update` rebases cleanly.
 
 | Task | Command (from the dotfiles root) |
 |---|---|
@@ -54,7 +55,8 @@ repository on GitHub. It is also the working copy: change code there, run `./rif
 | Attach only the current account | `./rift-install.sh --attach` |
 | Roll back to the previous valid app | `./rift-install.sh --rollback` |
 | Show app, backup, agent and CLI state | `./rift-install.sh --status` |
-| Install or update on another Mac | `git pull`, then `./install.sh` |
+| Install or update on this Mac | `git pull`, then `./install.sh` |
+| Install on another Mac | publish a release first; use a signing identity trusted there (Developer ID for general use) |
 
 `./rift-dev.sh build` requires a clean `vendor/rift` worktree, builds it at the `vendor/rift` HEAD revision
 into a signed `Rift Fork.app` in a temporary directory, signs the swap helper, CLI and then the app with the
@@ -65,10 +67,11 @@ development build and restarts the current account's agent.
 `./rift-dev.sh publish` builds a signed app from a clean committed revision, archives it as
 `rift-fork-macos-arm64.tar.gz` with a matching `.sha256`, verifies the local archive, uploads it as a draft and
 only then publishes release `build-<sha12>`. The published release is verified by downloading the archive and
-checksum and checking signature, requirements, revision and versions, not only against local HEAD. If that
-verification fails, the newly created release and tag are removed. `./rift-dev.sh ship` runs publish, writes
-`rift-release.pin` with `REVISION=` and `SHA256=`, and stages the pin together with the `vendor/rift` pointer;
-it does not commit.
+checksum and checking signature, requirements, revision and versions, not only against local HEAD. A failed
+remote tag lookup refuses publication; if post-publish verification fails, the release is left in place for
+manual inspection rather than automatically deleting a possibly pre-existing tag. `./rift-dev.sh ship` runs
+publish, writes `rift-release.pin` with `REVISION=` and `SHA256=`, and stages the pin together with the
+`vendor/rift` pointer; it does not commit.
 
 `./rift-install.sh` with no arguments is the default install: it ensures the pinned app is installed and then
 attaches the current account. A remote install reads `rift-release.pin` and requires the pinned revision to
@@ -79,9 +82,10 @@ exact matching versions before changing the installed app. Without a release pin
 a clear message; local development uses a local source instead.
 
 Installed releases record their origin in hidden sidecar files `.Rift Fork.app.release` and
-`.Rift Fork.app.previous.release` (revision, source release or local, and the pinned archive checksum). A
-matching release pin skips another download; a local build or a different pin is never mistaken for the
-pinned release just because the revision matches. The swap helper atomically exchanges the app directories so
+`.Rift Fork.app.previous.release` (revision, source release or local, pinned archive checksum and the content
+digest of the installed bundle). A matching release pin and matching bundle digest skip another download; a
+local build, a different pin or a different payload under the same revision is never mistaken for the pinned
+release. The swap helper atomically exchanges the app directories so
 `/Applications/Rift Fork.app` never disappears during an update or rollback. If a later backup or legacy
 rotation fails, the previous app is preserved in a hidden staging recovery directory instead of being deleted.
 
