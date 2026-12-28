@@ -12,6 +12,10 @@ for script in install.sh rift-install.sh rift-dev.sh rift-tests/*.sh .githooks/*
         echo "check-local: syntax error in $script" >&2
         failed=1
     fi
+    if [[ ! -x "$script" ]]; then
+        echo "check-local: $script is not executable" >&2
+        failed=1
+    fi
 done
 for script in home/.zsh/*.zsh; do
     [[ -f "$script" ]] || continue

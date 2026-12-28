@@ -14,11 +14,11 @@ push_touches_rift() {
     else
         changed="$(git diff --name-only "$remote_oid" "$local_oid" 2>/dev/null)" || return 0
     fi
-    grep -Eq '^(install\.sh|rift-install\.sh|rift-dev\.sh|\.gitmodules|\.githooks/.*|rift-tests/.*|rift-app(/.*)?|vendor/rift(/.*)?)$' <<< "$changed"
+    grep -Eq '^(install\.sh|rift-install\.sh|rift-dev\.sh|rift-release\.pin|\.gitmodules|\.githooks/.*|rift-tests/.*|rift-app(/.*)?|vendor/rift(/.*)?)$' <<< "$changed"
 }
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-"$repo/.githooks/check-local" || exit 1
+bash "$repo/.githooks/check-local" || exit 1
 
 run_install_tests=false
 while read -r local_ref local_oid remote_ref remote_oid; do
@@ -48,12 +48,12 @@ while read -r local_ref local_oid remote_ref remote_oid; do
             exit 1
         fi
     fi
-    repo="$(git config --blob "$local_oid:.gitmodules" --get submodule.vendor/rift.url)" || {
+    release_url="$(git config --blob "$local_oid:.gitmodules" --get submodule.vendor/rift.url)" || {
         echo 'Push blocked: outgoing main has no Rift repository URL.' >&2
         exit 1
     }
     build="build-${revision:0:12}"
-    download="${repo%.git}/releases/download/$build/rift-fork-macos-arm64.tar.gz"
+    download="${release_url%.git}/releases/download/$build/rift-fork-macos-arm64.tar.gz"
     for asset in "$download" "$download.sha256"; do
         if ! curl --fail --silent --show-error --location --head --output /dev/null \
             --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-time 20 -- "$asset"; then
@@ -64,5 +64,6 @@ while read -r local_ref local_oid remote_ref remote_oid; do
 done
 
 if [[ "$run_install_tests" == true ]]; then
-    "$repo/rift-tests/test-install.sh" || exit 1
+    bash "$repo/rift-tests/test-install.sh" || exit 1
+    bash "$repo/rift-tests/test-release-guard.sh" || exit 1
 fi
