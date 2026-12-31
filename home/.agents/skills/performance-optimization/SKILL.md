@@ -63,6 +63,7 @@ Apply only relevant techniques. Never assume an optimization transfers across en
 - Distinguish latency, throughput, memory, CPU, and user experience.
 - Evaluate trade-offs, including complexity and resource consumption.
 - Preserve behavior and collect evidence of correctness and comparable measurements using [prove-it](../prove-it/SKILL.md).
+- Do not lower coverage, remove real interaction paths, or weaken assertions to improve timings. Rewriting a badly constructed or flaky test is allowed when it verifies the same behavior at least as strongly; do not substitute an easier interaction (such as keyboard for pointer) just to hit a target. Replace any intentionally removed coverage with an equivalent or stronger check and report the trade-off.
 - Never invent measurements or claim unverified speedups.
 - If measurement is unavailable, distinguish hypotheses from findings, explain the limitation, and provide a verification plan.
 - Do not discard unrelated or pre-existing changes when reverting experiments.
