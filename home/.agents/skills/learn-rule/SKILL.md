@@ -1,68 +1,26 @@
 ---
 name: learn-rule
-description: Capture a correction or recurring agent mistake, log it in the personal lessons inbox, and promote repeated or standing corrections into a durable check, skill update or rule in dotfiles. Use when the user corrects you ("nie", "źle", "zawsze", "nigdy", "zapamiętaj"), when you notice you repeated a mistake or broke an existing rule, or when a reviewer finds a repeated pattern.
+description: Turn a correction or recurring agent mistake into a durable fix in the affected project repository — a test, linter, hook, wrapper, or short AGENTS.md rule — or into a global skill update when the mistake is agent-wide. Use when the user corrects you ("nie", "źle", "zawsze", "nigdy", "zapamiętaj"), when you notice you repeated a mistake or broke an existing rule, or when a reviewer finds a recurring pattern.
 ---
 
 # Learn rule
 
-Turn corrections into durable prevention without bloating global rules. Personal rules live in the dotfiles; project-specific facts, examples and rules stay in that project's repository, never in global dotfiles. This skill is both model-invoked and manually callable with `$learn-rule`.
+Fix the system that allowed the mistake instead of keeping a lesson diary. Act in the repository where the mistake happened. Never create or maintain `inbox.md`, `accepted.md`, or another lessons log unless the user explicitly asks for an archive.
 
-## Paths
+## Where the fix belongs
 
-- Open candidates: `~/dotfiles/home/.agents/lessons/inbox.md` (also visible as `~/.agents/lessons/inbox.md` through the stow link).
-- Promoted rules: `~/dotfiles/home/.agents/lessons/accepted.md`.
-- Personal review guides: `~/dotfiles/home/.agents/skills/architecture-review/references/`. Repository-specific judgment rules belong in that repository's own `AGENTS.md` or local guidance, never in dotfiles.
-- Workflow and agent behavior: the relevant existing skill in `~/dotfiles/home/.agents/skills/`.
-- Short global rule: `~/dotfiles/home/.agents/AGENTS.md` only when no existing skill or reference fits.
+- **A mistake during project work:** update that project's repository. Put project facts, commands, constraints, and recurring corrections in its `AGENTS.md` (root or the closest subdirectory), tests, linters, hooks, scripts, types, or docs. Never put project-specific rules or project names in the global dotfiles.
+- **A mistake in the agent's general behavior across projects:** update the smallest matching global skill or rule in dotfiles. Keep it short and direct; do not copy project specifics or incident history there.
+- **A read-only task or a user instruction against edits:** report the concrete defect and the exact prevention you would add. Do not write a lesson file.
 
 ## Steps
 
-1. **Capture.** When the trigger fires, load this skill before continuing. In a read-only task, mention the lesson in the report and leave the ledger untouched. Otherwise append one entry to `inbox.md`:
-
-   ```markdown
-   ## 2026-12-28 | short title
-   - Mistake: what the agent did
-   - Correction: what the user said or what the rule requires
-   - Source: user correction | self-detected | review finding
-   - Evidence: neutral summary; no raw chat quotes or profanity
-   - Candidate: check (lint/test/hook/script) | rule (judgment) | workflow/skill
-   - Scope: global | repository
-   - Occurrences: 1
-   ```
-
-   Search `inbox.md` and `accepted.md` for the same pattern first. If it is already there, increment `Occurrences` instead of adding a duplicate. If the user is mid-task, record the entry, apply the correction to the current work, and continue.
-
-   Keep entries project-agnostic. Record only the transferable mistake and correction; never copy project names, repository identifiers, internal paths or file names, internal URLs, customer or staff names, code identifiers, secrets or incident details into `inbox.md` or `accepted.md`. Put project-specific specifics in that repository's `AGENTS.md` or local notes instead.
-
-   Write in neutral, professional language. Paraphrase corrections instead of quoting raw chat messages, and never copy profanity, insults or emotional wording into lessons files.
-
-2. **Decide whether to promote.** Promote only when one of these holds:
-   - the same pattern has now appeared at least twice in `inbox.md` or `accepted.md`;
-   - the user states a standing rule: "always", "never", "zawsze", "nigdy", "zapamiętaj";
-   - an existing accepted rule was violated after it was established.
-
-   First occurrence without a standing rule: stop after step 1 and tell the user briefly that the candidate is logged. Do not edit rules yet.
-
-3. **Choose the smallest durable destination.**
-   - **Deterministic mistake** (fixed syntax, banned API, import boundary, missing command): record a proposed mechanical check and its location (lint rule, hook, test or script in the target repository). Add that check to the repository only when the current task authorizes edits or the user asks; otherwise write the exact suggestion in `accepted.md` and report it.
-   - **Judgment or architecture rule:** add one or two lines to the matching file in `architecture-review/references/` (`universal.md`, `frontend-state-ui.md`, `backend-api-data.md`, `tests-verification.md`, `tooling-config-workflow.md`). Repository-specific judgment rules go to that repository's own `AGENTS.md` or local guidance, never to dotfiles.
-   - **Workflow or agent behavior:** update the smallest relevant existing skill or reference. If the failure was premature completion, improve that workflow's completion criterion and record one representative prompt and the expected stopping condition.
-   - **Global short rule:** append one sentence to `AGENTS.md` only when none of the above fits.
-
-   Keep the rule short and imperative. Prefer editing an existing file over creating a new one. Check for duplicates and contradictions with existing rules; ask the user only when two rules genuinely conflict.
-
-4. **Record the promotion.** Append the rule and its source to `accepted.md`, for example:
-
-   ```markdown
-   ## 2026-12-28 | short title
-   - Rule: one-line prevention
-   - Where: home/.agents/skills/... (section)
-   - Source: inbox entry date | user correction | standing rule
-   - Check: command, lint rule or review check that enforces it
-   ```
-
-   Remove the promoted candidate from `inbox.md` so it stays a queue of open items. Keep the entry free of project specifics as described in step 1.
-
-5. **Verify.** Run `~/dotfiles/.githooks/check-local`. Do not commit or push unless the user asks.
-
-6. **Report.** Tell the user what was logged or promoted and where. If it was only logged, say that it will be promoted on the next occurrence or on a standing rule.
+1. **Name the failure.** State the exact symptom, where it occurred, and what observable outcome was wrong. Identify the command or check that should have caught it. Fix the immediate problem when the task authorizes edits.
+2. **Ask what the environment was missing.** Was the right path unavailable or harder than the wrong one? Was a check missing or too slow? Was an instruction unclear, stale, or contradicted? Was a type, API, wrapper, or tool missing?
+3. **Apply the strongest prevention that fits.** Fall down only when the higher layer cannot detect the failure:
+   1. **Remove the trap** — make the wrong action impossible or make the correct path the default through a wrapper, script, generator, or API change.
+   2. **Add a check in the project** — a test, type constraint, lint rule, hook, or verification script in the affected repository. Demonstrate that it fails on the bad case and passes on the fixed tree. Make its failure message state how to repair the problem. Do not add trivial or low-value checks; guard a real failure or consequence.
+   3. **Add or sharpen a short rule in the project's `AGENTS.md`** — root or closest nested file, only when no check can detect the failure. State the trigger and required behavior plainly; keep it minimal and check for duplicates or contradictions. For a repeated failure, strengthen the existing rule or add the missing check instead of appending another sentence.
+   4. **Update the global skill or `AGENTS.md` in dotfiles** — only for cross-project agent behavior; never for project-specific facts.
+4. **Verify the prevention.** Run the new check against the old bad case (temporarily in a scratch area or copy) and against the current tree. Confirm the rule file still loads and no duplicate or conflicting instruction remains. Never weaken production code, loosen tests, or adjust timeouts just to get green. Do not claim certainty for a prose-only rule; report what you actually observed.
+5. **Report.** Name the affected repository, the changed artifact, and the observed fail/pass result. Keep the final reply short. Do not commit or push unless the user asks.

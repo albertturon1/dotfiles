@@ -105,3 +105,7 @@ Report what you observed and what you read in code separately. Never write “sh
 ## U10. Explicit invariants — review-side rule
 
 Before accepting a behavioral change, list the invariants it relies on and where each is enforced. If an invariant is implicit, name it in the report and say whether this diff enforces it, tests it, or still relies on caller discipline. Cover valid state combinations after each transition. This is the reporting companion to U4.
+
+## U11. Stopping rule and material findings — review-side rule
+
+Name the acceptance boundary before reviewing: the real flows, supported inputs and protected categories the change owns. Every blocking or important finding needs a concrete, reachable failure scenario (input, state, environment or realistic operator action) and its practical impact. Do not keep a change open for contrived filesystem, encoding, local-tooling or hypothetical adversary cases that the product cannot produce and that create no realistic security, data-loss or user-visible failure. After one or two fix-review cycles, recheck only the affected risks and close the change instead of starting another full review to hunt for new edge cases; report accepted low-probability residual risks as accepted or NOT-COVERED. This cap never dismisses a new finding automatically: triage each finding by severity, reachability and blast radius, and reopen the change if any cycle reveals a concrete regression, security or data-loss issue, or a production or test failure.

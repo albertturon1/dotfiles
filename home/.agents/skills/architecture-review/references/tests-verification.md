@@ -41,6 +41,8 @@ Mechanical candidates: unique temporary database and port per run, teardown asse
 
 Tests must not disable the behavior under test to get green. Examples from web projects include turning off SSR, skipping hydration, using internal globals (`window.__...`), casting response types to make an assertion compile, using `networkidle` as a proxy for readiness, or adding sleeps until a race disappears; apply the same principle to stack-specific escape hatches. Do not assert implementation internals or add tests that only lock in a workaround. Do not exclude changed test directories from typechecking. Test-only helpers belong in the repository's test support layer and are typed and cleaned up.
 
+Do not make tests pass by loosening the test contract or falsifying timing: never raise timeouts, add retries, relax assertions, or change test rules or thresholds to get green or make a measurement look better. Those changes hide real races and regressions. Fix the root cause or adopt a demonstrably faster architecture; if neither is possible within the task, ask for or delegate a better approach instead.
+
 Check:
 - Does the test depend on private globals, framework internals, `as` casts, type ignores or test-only production code?
 - Does the diff change production code only to satisfy a test? Why?

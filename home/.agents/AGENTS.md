@@ -11,12 +11,21 @@ A standalone question asking why, whether, how, or "what do you think" calls for
 - Verify claims about code and repo state in the code itself; treat docs and memory as possibly stale. Name the worktree path and branch a claim comes from.
 - Ground library and API advice in the official docs fetched this session. Cite the URL and the passage; say so when the docs could not be fetched. This covers proposals as well as implementations: confirm a proposal is feasible before presenting it.
 - Before reporting a change as done, use `prove-it` on the final candidate, including fixes after review and combined delegated work. Report any outcome you could not verify.
+- Strengthen confidence proactively in every answer: when a feasible check could materially support or change the answer — verify in code or data, run a test, check an edge case, fetch the primary source, or seek a second independent check — do it without waiting to be asked; scale the depth to the stakes and stop when further checking is unlikely to change the answer.
+- Before sending a sourced conclusion, open the sources yourself and inspect the passages, data, or test results that support it. Use delegate summaries and search snippets to find originals. If an original or a relevant part is inaccessible, disclose the gap with the affected conclusion and limit the claim to the evidence you verified.
 - Before proposing keyboard shortcuts on macOS, check the app's default keybindings and Apple's macOS keyboard shortcuts so the combination collides with neither.
+
+## Review loops
+
+- Name the acceptance boundary before reviewing, and cap speculative review-fix loops: after one or two cycles, recheck only the affected risks and close when no material risk remains. Triage every new finding by severity, reachability and blast radius: a concrete regression, security or data-loss issue, or production/test failure found in any cycle reopens work and must be fixed. Only contrived edge cases and low-probability residual risks with no practical impact are reported as accepted or NOT-COVERED instead of starting another full review.
 
 ## Replies
 
-- Start with the answer or conclusion, then the reasoning and details.
+- Start with the answer or conclusion, then only the reasoning the user needs to act on it.
+- Keep the default reply short and easy to absorb. Expand into measurements, versions, mechanisms, and caveats only when the user asks for implementation detail or follows up for it.
 - Write complete, plain sentences. Skip abbreviations, shorthand, message or item numbers, and coined labels the user has not seen. Say the thing in words so the user never has to ask what a term means.
+- Do not add constraints, caveats, or requirements beyond the user's request unless they directly change whether or how the requested outcome can be achieved.
+- Never estimate calendar time or work duration for a task. Describe complexity, scope, dependencies, risks, and cost drivers instead.
 
 ## Delegation
 
@@ -25,6 +34,9 @@ When the user authorizes delegation, load `delegate` before dispatch. Plain-lang
 ## Git
 
 Follow the repository's Git workflow within the authority granted for the current task. An explicit request for a delivery outcome authorizes the routine Git steps needed for that outcome. Carry earlier authorization through follow-ups in the same task and apply any newer limits. Preserve unrelated work and keep operations scoped to the task. Ask when an operation exceeds that scope or requires a new decision.
+
+- Keep local scratch and tracker notes out of commits and shared branches; leave them untracked and do not edit the ignore list unless the user asks.
+- Do only what the user's instruction states: "do not commit this" means leave the files untracked, not change ignore rules or other configuration; no unrequested side effects.
 
 ## Tstack
 
@@ -37,6 +49,7 @@ Follow the repository's Git workflow within the authority granted for the curren
 
 ## Code
 
+- Perform obvious mechanical steps yourself when the task authorizes them, such as running the repository formatter or fixing formatting and lockfile drift, instead of listing them as decisions for the user.
 - A comment longer than 3 lines signals a too-wordy comment or a too-complex implementation. Simplify the code.
 
 ## Verification and tests
@@ -60,10 +73,9 @@ Follow the repository's Git workflow within the authority granted for the curren
 
 ## Where rules and memory live
 
-- Project facts live in that project's AGENTS.md or local rules, never in global files or global memory.
-- Keep global lessons project-agnostic: do not copy project names, internal paths, file names, URLs, customer or staff names, code identifiers, secrets or incident details into dotfiles; describe the general mistake pattern instead.
-- Write lessons in neutral, professional language: paraphrase corrections instead of quoting raw messages and never include profanity or insults.
-- When the user corrects you ("nie", "źle", "zawsze", "nigdy", "zapamiętaj"), when you notice a repeated mistake or broken rule, or when a reviewer flags a repeated pattern, follow `learn-rule`. In a read-only task, report the lesson without writing to the ledger.
+- Project facts, commands, constraints and project-specific corrections live in that project's `AGENTS.md` (root or closest subdirectory) or in the project's tests, linters, hooks and scripts. Never put project-specific rules, project names, internal paths, customer or staff names, code identifiers, secrets or incident details in global dotfiles.
+- Global skills and this file hold only cross-project agent behavior. Keep them short and direct; do not create lessons logs, inboxes or context files that the agent does not read.
+- When the user corrects you ("nie", "źle", "zawsze", "nigdy", "zapamiętaj") or asks to record a lesson, including in a comment attached to a quoted reply, load `learn-rule` before continuing. Do the same when you notice a repeat mistake or a broken rule, or when a reviewer flags a recurring pattern. In a read-only task, report the concrete prevention without editing. Otherwise apply the fix in the repository where the mistake occurred.
 
 ## TypeScript
 

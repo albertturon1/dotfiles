@@ -32,7 +32,9 @@ Assess source quality, relevance, and independence separately. Several articles 
 
 Search for the strongest relevant evidence and credible challenges to the emerging conclusion. Choose queries that can uncover null findings, limitations, and competing explanations as well as supportive results.
 
-For claims that drive the answer, keep compact working notes with the source, what it directly supports, its main limitations, and any inference needed to apply it. No fixed source count is required: one authoritative record may settle a narrow fact, while a contested causal claim needs broader triangulation.
+For claims that drive the answer, keep compact working notes with the source you inspected, what it directly supports, its main limitations, and any inference needed to apply it. Scale coverage to the claim: one authoritative record may settle a narrow fact, while a contested causal claim needs broader triangulation.
+
+Use the requested source count and scope to guide the search. Count distinct, eligible sources you inspected yourself. When further searching is unlikely to yield relevant independent evidence, report what you found and what it supports. Describe material limits on where you looked. Claim a total only when the evidence establishes that total for a defined collection. Respect any explicit condition the user sets on drawing a conclusion or making a recommendation.
 
 Check dates, versions, jurisdictions, corrections, and retractions when they could change the conclusion. For changing facts, verify the current state and give the date checked. Clearly label information that could not be verified with available access.
 
