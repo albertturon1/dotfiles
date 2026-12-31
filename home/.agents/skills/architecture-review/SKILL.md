@@ -11,17 +11,17 @@ This is the manual architecture-judgment pass for work that already has an imple
 
 ## Role and order
 
-- **Implementer (economical model):** implements one scoped task, runs the checks, returns the diff and evidence. It does not review its own work here.
+- **Implementer (economical model):** implements one scoped task, runs the checks, and returns the diff and evidence. Its own assessment cannot serve as independent review.
 - **Reviewer (strong model, fresh context, read-only):** runs this skill on the candidate before the human sees it. It reports findings and does not edit code or repository state.
 - **Human:** decides accept, reject or send work back. Confirmed findings become a new brief for the implementer. The reviewer rechecks only the affected findings and their impact.
 
-Hand the reviewer the brief, baseline and candidate, not the implementer's conversation. If you implemented the change or lack fresh context, say that the review is not independent.
+Hand an authorized independent reviewer the brief, baseline and candidate, not the implementer's conversation. A request to review does not itself delegate unless it asks for a separate or independent reviewer. Without that authorization, the lead can perform a read-only assessment and state when it lacks independence.
 
 The procedure below addresses the reviewer.
 
 ## Read before judging
 
-1. **Scope.** Resolve the base and target from the user's request, or inspect local changes including relevant untracked files. Read the complete diff, every changed file in context, and the callers, callees, tests, schemas, routes and config the change touches. For local changes, record the observation point (capture time or diff hash) and recheck if the candidate changes during review. If the base cannot be inferred or the scoped changes are empty, stop with the reason or ask; do not guess. State anything you could not inspect.
+1. **Scope.** Use [candidate selection in code-review](../code-review/SKILL.md#select-the-candidate) to identify and record the exact revision or local snapshot. Read the complete diff, changed files, and affected callers, tests, schemas, routes, and config in context. Record anything you could not inspect.
 2. **Rules.** The files in this skill's references directory are the standing personal rules; they live in the dotfiles and apply in every repository, with or without repository documentation. Repository-specific rules are read from that repository's own local guidance, never stored in dotfiles. Never create, require or commit per-project docs, ADRs or coding standards for a review; a finding may propose adding a short rule to an existing project document or existing tool. Repository docs are optional context only when they already exist: the nearest `AGENTS.md` (root and changed directories), `docs/agents/*`, architecture decisions (`docs/decisions/*`, ADRs, decision records), `CODING_STANDARDS.md`, `CONTRIBUTING.md`, `README`, domain docs. Local rules win on conflict; record each relevant rule with its source path and what enforces it today (type, lint, hook, test, CI, nothing). When no local rule exists, use the global guide and the surrounding code patterns, say so, and name any missing rule instead of silently inventing policy.
 3. **Existing enforcement.** Read lint and format config, compiler/build settings, hooks, CI and test config. Do not report issues that the tooling already catches, unless tooling misses the actual case (for example, a rule exists but excludes the changed directory).
 

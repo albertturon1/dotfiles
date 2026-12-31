@@ -17,7 +17,7 @@ Turn corrections into durable prevention without bloating global rules. Personal
 
 ## Steps
 
-1. **Capture.** When the trigger fires, load this skill before continuing, then append one entry to `inbox.md` without asking questions first:
+1. **Capture.** When the trigger fires, load this skill before continuing. In a read-only task, mention the lesson in the report and leave the ledger untouched. Otherwise append one entry to `inbox.md`:
 
    ```markdown
    ## 2026-12-28 | short title
@@ -46,7 +46,7 @@ Turn corrections into durable prevention without bloating global rules. Personal
 3. **Choose the smallest durable destination.**
    - **Deterministic mistake** (fixed syntax, banned API, import boundary, missing command): record a proposed mechanical check and its location (lint rule, hook, test or script in the target repository). Add that check to the repository only when the current task authorizes edits or the user asks; otherwise write the exact suggestion in `accepted.md` and report it.
    - **Judgment or architecture rule:** add one or two lines to the matching file in `architecture-review/references/` (`universal.md`, `frontend-state-ui.md`, `backend-api-data.md`, `tests-verification.md`, `tooling-config-workflow.md`). Repository-specific judgment rules go to that repository's own `AGENTS.md` or local guidance, never to dotfiles.
-   - **Workflow or agent behavior:** update the relevant existing skill (`orchestrate`, `project-verification`, `prove-it`, `tdd`, `delegate`) instead of creating a new skill.
+   - **Workflow or agent behavior:** update the smallest relevant existing skill or reference. If the failure was premature completion, improve that workflow's completion criterion and record one representative prompt and the expected stopping condition.
    - **Global short rule:** append one sentence to `AGENTS.md` only when none of the above fits.
 
    Keep the rule short and imperative. Prefer editing an existing file over creating a new one. Check for duplicates and contradictions with existing rules; ask the user only when two rules genuinely conflict.

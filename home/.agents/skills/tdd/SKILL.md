@@ -1,11 +1,11 @@
 ---
 name: tdd
-description: Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions "red-green-refactor", or wants integration tests.
+description: Implement behavior test-first with short failing-test and passing-test cycles, followed by any warranted refactor after review. Use when the user requests TDD or test-first implementation.
 ---
 
 # Test-Driven Development
 
-TDD is the red → green loop. This skill is the reference that makes that loop produce tests worth keeping: what a good test is, where tests go, the anti-patterns, and the rules of the loop. Every section applies on every cycle: consult them before and during the loop, not after.
+TDD starts with a failing test, then the smallest implementation that passes it. Read the applicable test guidance once per task and revisit details when the boundary, dependency, or kind of check changes.
 
 When exploring the codebase, read `GLOSSARY.md` (if it exists) so test names and interface vocabulary match the project's domain language, and respect ADRs in the area you're touching.
 
@@ -17,18 +17,13 @@ See [tests.md](tests.md) for examples and [mocking.md](mocking.md) for dependenc
 
 ## Test type and consent
 
-- Integration and end-to-end tests are the default proof for user-visible behavior; prefer them over unit tests. Add or change unit tests only when the user asks or a confirmed regression needs a narrow test.
-- Keep a test only when it catches a realistic regression that existing checks miss and users would hit, or guards high-consequence behavior; otherwise keep the proof temporary.
-- Never mock code you own or internal collaborators. Inject external dependencies so isolated tests exercise the real module; integration and end-to-end tests use real dependencies where feasible.
-- For an invariant over many inputs or events, write a property-based test with an independent oracle instead of a table of examples.
+Follow the repository's test policy and [prove-it](../prove-it/SKILL.md#prove-it) for deciding what belongs in the permanent suite. Keep one-off proof outside tracked files. Use the existing [test design](tests.md) and [external boundary](mocking.md) guidance when choosing a check.
 
 ## Seams: where tests go
 
 A **seam** is the public boundary you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
 
-**Test only at pre-agreed seams.** Before writing any test, write down the seams under test and confirm them with the user. No test is written at an unconfirmed seam. You can't test everything, so agreeing the seams up front is how testing effort lands on the critical paths and complex logic instead of every edge case.
-
-Ask: "What's the public interface, and which seams should we test?" Give each proposed seam a one-line note on what it catches and what it misses.
+**Use the existing public boundary when it fits.** Ask only if plausible boundaries materially change the public contract or the evidence, or if the user requested approval of the interface. In that case, explain what each option would catch and recommend one.
 
 When the shape of that interface is itself in question (how deep the module is, where the seam belongs, what the interface should expose), call the Skill tool with "codebase-design" for the vocabulary. It is the shared source of the module, interface, depth, seam, adapter, leverage and locality terms, and it is a reference to consult, not a session to run.
 

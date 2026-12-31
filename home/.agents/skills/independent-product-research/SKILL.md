@@ -27,9 +27,11 @@ Scale the research effort to the purchase price, consequences of failure, expect
 
 Use each source only for the role it can support.
 
+When purchase depends on an effectiveness or causation claim, apply the standards in [evidence research](../evidence-research/SKILL.md) to that claim. Keep the final recommendation anchored in the purchase brief.
+
 ### Evaluation evidence
 
-Use independent hands-on tests, measurements, teardowns, long-term tests, repairability assessments, and comparative analyses to judge performance and usability. Prefer sources that:
+Search for independent comparisons and expert recommendations before building the shortlist. Use hands-on tests, measurements, teardowns, long-term tests, and repairability assessments to judge performance and usability. Prefer sources that:
 
 - disclose their method and test conditions;
 - identify the exact tested model, revision, and firmware when relevant;
@@ -38,6 +40,8 @@ Use independent hands-on tests, measurements, teardowns, long-term tests, repair
 - distinguish measurements from impressions.
 
 Two sources count as independent only when they performed their own evaluation and do not merely repeat the same underlying test, press material, or syndicated content. Affiliate funding or a manufacturer-supplied sample is a potential conflict, not an automatic disqualification; retain the source when its method and results remain inspectable, and disclose conflicts that materially affect confidence.
+
+Retailer rankings and manufacturer comparisons can establish market or product facts, while quality judgments need independent evidence. If comparisons are unavailable, fall back to inspectable single-product evaluations, professional guidance, standards, documentation, and recurring owner-reported risks in their respective evidence roles. Reduce confidence when the evidence cannot distinguish finalists.
 
 ### Product facts
 
@@ -101,14 +105,14 @@ Maintain an internal claim ledger for claims that affect inclusion, ranking, com
 
 ## Stop when the decision is supported
 
-Research is sufficient when:
+Before recommending a purchase, confirm that:
 
 - the decision-changing requirements are settled;
 - the realistic market has been sampled and the serious candidates have been checked against the brief;
 - decision-critical specifications and compatibility are verified;
 - the leading candidate has two genuinely independent evaluation sources when adequate coverage exists;
 - its current local configuration, seller, package, and total price are verified;
-- further searching is unlikely to change the recommendation or reveal a major unexamined risk.
+- the claim ledger and source audit support the ranking, and further searching is unlikely to change the recommendation or reveal a major unexamined risk.
 
 If only one credible evaluation exists, lower confidence and say so. If no candidate has adequate evidence within the constraints, state that plainly and propose the smallest useful relaxation instead of manufacturing certainty.
 
@@ -127,19 +131,3 @@ Match the length of the report to the purchase's cost, risk, and complexity. Inc
 9. direct links next to the claims they support.
 
 When useful, give price thresholds that would change the choice, such as choosing one candidate below a stated price and another above it. State what new evidence or market change would alter the conclusion.
-
-## Prefer independent rankings and expert evaluation
-
-Actively search for independent comparative rankings, expert reviews, and credible subject-matter recommendations before building the shortlist.
-
-Prefer sources that:
-- disclose their methodology and relevant expertise;
-- compare competing products using consistent criteria;
-- perform their own testing, analysis, or expert assessment;
-- separate product quality from price, popularity, customer ratings, sales rank, or affiliate incentives.
-
-Do not treat retailer rankings, marketplace lists, SEO roundups without clear methodology, or manufacturer-created comparisons as independent quality evidence. They may still be used for market facts such as price and availability.
-
-If no credible independent ranking or comparative review exists, do not manufacture a consensus. Fall back to the strongest available evidence: independent single-product tests, professional or institutional guidance, regulatory or standards-based evidence, first-party technical documentation, and recurring owner-reported risk signals.
-
-Lack of independent rankings is an evidence gap, not evidence that a product is poor. Lower confidence accordingly, and if the available evidence cannot reliably distinguish candidates, say so rather than forcing a precise ranking.

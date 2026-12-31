@@ -1,6 +1,6 @@
 ---
 name: code-maintainability
-description: Analyze and refactor code to reduce maintenance friction, unnecessary complexity, coupling, and fragile abstractions. Use for maintainability reviews, code simplification, design problems, and behavior-preserving refactoring. Do not activate solely for ordinary feature implementation.
+description: Assess code structure and maintenance cost, or perform a requested behavior-preserving refactor. Use for code maintainability audits, coupling, responsibilities, and simplification.
 ---
 
 # Code Maintainability
@@ -14,7 +14,7 @@ Optimize for reduced maintenance friction, not aesthetics, fewer lines, or abstr
 - **Audit:** Identify and prioritize concrete maintainability problems. Do not modify code.
 - **Refactor:** Address justified problems through focused, behavior-preserving changes.
 
-Infer the mode from the user's request.
+Questions about whether to simplify, benefits, or risks use Audit. An explicit request to change code uses Refactor. When intent is unclear, use Audit and present the concrete change and why it would help.
 
 ## Workflow
 

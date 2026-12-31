@@ -62,23 +62,11 @@ Apply only relevant techniques. Never assume an optimization transfers across en
 - Use representative workloads and comparable measurement conditions.
 - Distinguish latency, throughput, memory, CPU, and user experience.
 - Evaluate trade-offs, including complexity and resource consumption.
-- Preserve behavior and run relevant correctness tests.
+- Preserve behavior and collect evidence of correctness and comparable measurements using [prove-it](../prove-it/SKILL.md).
 - Never invent measurements or claim unverified speedups.
 - If measurement is unavailable, distinguish hypotheses from findings, explain the limitation, and provide a verification plan.
 - Do not discard unrelated or pre-existing changes when reverting experiments.
 - Stop when further optimization is unlikely to justify its cost.
-
-## Reference Coverage
-
-Report a missing reference only when all conditions hold:
-
-1. The workload represents a distinct, reusable performance domain not covered by existing references.
-2. Missing guidance materially limited measurement, diagnosis, or verification.
-3. Existing references and standard runtime-specific tools could not adequately address the gap.
-
-Do not suggest references merely for unsupported languages or frameworks.
-
-Mention qualifying gaps briefly in the final report. Never create new references unless requested.
 
 ## Output
 

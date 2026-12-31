@@ -38,7 +38,7 @@ Tests in the first four groups are usually worth keeping. Tests in the last two 
 - **Prefer rewrite or merge over delete when valuable coverage exists.** Move assertions to an observable contract, combine duplicate cases only if every case, ordering, and failure mode survives, and keep fast focused tests when component/E2E coverage would be slower or weaker.
 - **Protected categories require a replacement or explicit human decision before deletion:** security, authorization, permissions, transactions, data migrations, schema/seed/reset safety, offline/cache behavior, concurrency, and destructive tooling. Do not delete these merely because they are cross-cutting or indirect.
 - **Do not remove production code in the same pass** unless it is demonstrably used only by the deleted test, has no other callers, and deleting it is in scope and approved. Otherwise leave the production code untouched and report it.
-- **Expected values must not repeat the implementation.** Compute them from a specification, fixture, or hand-written literal, not from the same function or helper under test.
+- Use the [test design](../tdd/tests.md) and [external boundary](../tdd/mocking.md) guidance to judge whether surviving tests provide independent evidence.
 
 ## Workflow
 

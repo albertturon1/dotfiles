@@ -14,7 +14,7 @@ Fetch exact data from Allegro.pl offer pages and compare them. Invoke with `/all
 3. **Dismiss the cookie banner first** (the "Zgadzam się" button) — otherwise it covers the offer body.
 4. **Extract via JS in the page** (`document.body.innerText` or section selectors). Collect: `h1` title, product name + EAN, **price from the "Warunki oferty → cena" section** (bundle boxes like "Zamów zestaw w jednej przesyłce / cena za N produktów" are set prices — never report them as the offer price), seller name, Super Sprzedawca badge, "poleca X%", "N osób kupiło", stock ("z N sztuk"), the "Parametry" table, the description, opinions ("Średnia ocen X na 5, N ocen i M recenzji"), and delivery terms.
 5. **Flag listing inconsistencies.** Allegro parameter tables sometimes contradict the title/description (e.g. color, length). Report both and treat the description as the offer's actual claim.
-6. **Compare** when there is more than one distinct offer: one table with standard, data speed, charging power, video mode, length, plug type, construction, price, seller, rating — then a verdict naming which cable/offer has the best parameters and for which use case.
+6. **Compare** distinct offers against the user's use case. Choose columns for the product category. Show the total with delivery, seller, condition, availability, return terms, and warranty where shown, and label missing facts. State which offer best satisfies the stated criteria. When a purchase recommendation depends on quality, reliability, or tested performance, use [independent product research](../independent-product-research/SKILL.md) for that part.
 7. **Report** with Markdown links to each source offer and the date checked. Answer in the user's language.
 
 ## Fallbacks and limits
@@ -29,3 +29,4 @@ Fetch exact data from Allegro.pl offer pages and compare them. Invoke with `/all
 - Every pasted link is accounted for: data extracted, or an explicit blocker reported.
 - Every price comes from "Warunki oferty → cena", never from a bundle box.
 - With multiple distinct offers: the comparison table and the verdict are present, and every source is linked.
+- The result gives the date checked, separates offer claims from independently verified results, and states any missing fact that could change the choice.

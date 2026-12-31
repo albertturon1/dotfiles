@@ -1,6 +1,6 @@
 ---
 name: design-lenses
-description: Apply design lenses to a plan or a code review: irreducible constraints, rewrite-first, a dissolving abstraction, the single breaking test, unenforced invariants, and implicit state machines. Use when planning a non-trivial change, reviewing a diff for correctness, or when asked what would break a design.
+description: Challenge an unsettled code design or investigate what would break it. Use focused lenses for assumptions, abstractions, falsifying tests, unenforced invariants, or implicit state machines.
 ---
 
 # Design lenses
@@ -9,8 +9,9 @@ A lens is one question plus a required output. Run the lenses that match the mom
 
 ## Which lenses, when
 
-- **Planning** (before writing code for a non-trivial change): constraints, rewrite-first, dissolving abstraction, breaking test.
-- **Review** (a diff or branch): unenforced invariants, implicit state machines, breaking test.
+- Choose one lens by default, or two when they address distinct risks. Name the uncertainty each lens addresses.
+- **Open design:** use constraints for disputed assumptions, rewrite-first for an unsettled architecture, dissolving abstraction for recurring cases, and breaking test for a falsifiable design claim.
+- **Targeted review:** use unenforced invariants or implicit state machines when the diff raises that specific concern. For rollout of a settled design, use [safe-feature-delivery](../safe-feature-delivery/SKILL.md) when sequencing or rollback matters.
 
 ## Rules for every lens
 

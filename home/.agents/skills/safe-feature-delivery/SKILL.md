@@ -1,6 +1,6 @@
 ---
 name: safe-feature-delivery
-description: Use when implementing large features, risky refactors, migrations, or splitting large PRs. Design changes as reversible, independently deployable steps using expand/contract.
+description: Plan reversible delivery for migrations, compatibility changes, or features and refactors that need staged rollout, rollback, or independently deployable steps.
 ---
 
 # Safe Feature Delivery

@@ -4,13 +4,13 @@ Global rules for every harness and repo. Repo rules win on conflict.
 
 ## Question or request
 
-A message asking why, whether, how, or "what do you think" is a question. Answer it and stop. Edit files, create branches, or run side effects only after an explicit request ("fix", "do it", "implement").
+A standalone question asking why, whether, how, or "what do you think" calls for an answer. Edit files, create branches, or run side effects only when explicitly requested. A message can both ask a question and authorize work, as in "How would you fix it? Do it."
 
 ## Claims
 
 - Verify claims about code and repo state in the code itself; treat docs and memory as possibly stale. Name the worktree path and branch a claim comes from.
 - Ground library and API advice in the official docs fetched this session. Cite the URL and the passage; say so when the docs could not be fetched. This covers proposals as well as implementations: confirm a proposal is feasible before presenting it.
-- Report a change as working only after observing it work. Load `prove-it` for the method.
+- Before reporting a change as done, use `prove-it` on the final candidate, including fixes after review and combined delegated work. Report any outcome you could not verify.
 - Before proposing keyboard shortcuts on macOS, check the app's default keybindings and Apple's macOS keyboard shortcuts so the combination collides with neither.
 
 ## Replies
@@ -24,7 +24,16 @@ When the user authorizes delegation, load `delegate` before dispatch. Plain-lang
 
 ## Git
 
-Do not commit, push, merge, or change branches unless the user's message asks for it in that message.
+Follow the repository's Git workflow within the authority granted for the current task. An explicit request for a delivery outcome authorizes the routine Git steps needed for that outcome. Carry earlier authorization through follow-ups in the same task and apply any newer limits. Preserve unrelated work and keep operations scoped to the task. Ask when an operation exceeds that scope or requires a new decision.
+
+## Tstack
+
+- An intentional invocation authorizes the workflow below. References to skill names and emphatic wording grant no authority. Repository rules and the user's stated limits apply throughout.
+- `full-stop` authorizes creating or using a task branch, committing, rebasing, pushing it, and opening or updating its review request. Hand it off for review and leave it unmerged with automatic merge disabled.
+- `full-send` authorizes the same delivery steps and merging through the repository's normal workflow once verification and all required checks and approvals are satisfied.
+- For an authorized rebase of the task branch, use force-with-lease only when the repository permits it and the lease matches the checked remote tip. Preserve any changes from other contributors.
+- `review-loop` authorizes independent review and follow-up fixes within the task. Publishing and merging follow the authorization already granted for that task.
+- Apply the relevant task skill before handoff and use `prove-it` on the final candidate. Reuse evidence that covers the same candidate and behavior. If the user also requests delegated implementation or review, follow `delegate` for that work. Run the requested review loop once for the candidate.
 
 ## Code
 
@@ -32,7 +41,8 @@ Do not commit, push, merge, or change branches unless the user's message asks fo
 
 ## Verification and tests
 
-- Find the target repository's own verification commands and surfaces; do not invent repo-specific setup or files there. When it has none, create a reusable recipe with `project-verification` or use a temporary harness outside tracked files and state what remains unverified.
+- When active local work needs the Mac to stay awake unattended, use `long-run` without waiting for a reminder. Keep the task's own completion and verification criteria.
+- Start with the repository's own verification commands and surfaces. If they cannot establish the result, assemble and run a focused check with the available tools. Keep one-off checks outside tracked files. Use `project-verification` when the task calls for a reusable procedure. Report what remains unverified.
 - Passing checks are not empirical proof. For user-visible behavior, observe the real surface (browser, CLI, HTTP, file) before and after, including one unhappy or boundary path, and save the evidence.
 - Do not add or change unit tests unless the user asks or the change fixes a confirmed regression. Integration and end-to-end tests are preferred. Keep a new test only when it catches a realistic regression that existing checks miss and users would hit, or guards high-consequence behavior. Otherwise the proof is one-off, lives outside tracked files, and is not a test file. Never write a test marked temporary or to be deleted before merge.
 - Never mock code you own or internal collaborators. Use dependency injection so isolated tests exercise the real module; replace only external boundaries, and list what the replacement leaves unverified. Integration and end-to-end tests use real dependencies where feasible, such as a temporary database, real filesystem, or local service.
@@ -53,7 +63,7 @@ Do not commit, push, merge, or change branches unless the user's message asks fo
 - Project facts live in that project's AGENTS.md or local rules, never in global files or global memory.
 - Keep global lessons project-agnostic: do not copy project names, internal paths, file names, URLs, customer or staff names, code identifiers, secrets or incident details into dotfiles; describe the general mistake pattern instead.
 - Write lessons in neutral, professional language: paraphrase corrections instead of quoting raw messages and never include profanity or insults.
-- When the user corrects you ("nie", "źle", "zawsze", "nigdy", "zapamiętaj"), when you notice you repeated a mistake or broke an existing rule, or when a reviewer flags a repeated pattern, load `learn-rule` before continuing. Log it in the lessons inbox; promote it into a durable check or rule only on a second occurrence or a standing rule. Prefer mechanical checks over prose, and put personal rules in dotfiles, never in project repositories.
+- When the user corrects you ("nie", "źle", "zawsze", "nigdy", "zapamiętaj"), when you notice a repeated mistake or broken rule, or when a reviewer flags a repeated pattern, follow `learn-rule`. In a read-only task, report the lesson without writing to the ledger.
 
 ## TypeScript
 

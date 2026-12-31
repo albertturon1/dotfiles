@@ -1,6 +1,6 @@
 ---
 name: model-council
-description: Get independent proposals from different models, have fresh judges compare them without author names, and synthesize a recommendation. Use for a design or architecture decision without a decisive automated measure.
+description: Compare independent design or architecture proposals from different models when the deliverable is a reasoned recommendation and no test or measurement decides the choice. Use best-of-n for runnable candidates.
 ---
 
 # Model council

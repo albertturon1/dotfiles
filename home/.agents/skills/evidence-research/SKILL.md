@@ -51,7 +51,13 @@ When sources disagree, compare their definitions, methods, samples, dates, and m
 
 ## Conclude within scope
 
-Research is sufficient when the main interpretations of the question have been addressed, conclusion-driving claims have suitable support, important contrary evidence has been checked, and remaining gaps are identified. Stop when further searching is unlikely to change the answer or its confidence. If access or evidence is insufficient, report a partial or uncertain conclusion instead of extending the search indefinitely.
+Before reporting a conclusion, check that:
+
+- The main interpretations are covered and decisive claims have suitable sources.
+- You checked important contrary evidence and relevant differences in dates, versions, methods, or conditions.
+- You can name any gap that might change the conclusion or its confidence.
+
+Continue while another targeted check could resolve a material gap. If evidence or access is insufficient, report the partial result and its limit.
 
 If the user also requests decision support, relate findings to their goals and constraints, separating empirical findings from preferences and trade-offs. Move to product selection and current offers only when the user expresses purchase intent. For an implementation request, use research to resolve relevant unknowns and continue the authorized task.
 

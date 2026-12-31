@@ -5,7 +5,7 @@ description: "Review a branch, pull request, commit series, or local changes aga
 
 # Code review
 
-Read the applicable repository rules and establish one candidate before dispatch. Load [delegate](../delegate/SKILL.md) for read-only review by fresh subagents. Give each reviewer the relevant requirements and candidate, plus the files and guidance needed for their question.
+Read the applicable repository rules and establish one candidate. The lead follows these review steps directly unless the request authorizes delegation. When authorized, load [delegate](../delegate/SKILL.md) for read-only review by fresh subagents. Give each reviewer the relevant requirements and candidate, plus the files and guidance needed for their question. For an explicit architecture acceptance verdict, apply [architecture-review](../architecture-review/SKILL.md) to the same candidate and report its findings separately from requirements and diff risks.
 
 ## Select the candidate
 
@@ -17,8 +17,8 @@ Use a phased review when requested or when reviewing implementation against a sa
 
 ## Choose what to check
 
-- In a **general review**, check the originating requirements and repo standards in parallel when both apply. Requirements cover missing or incorrect behavior, regressions, and changes outside scope. Use a spec or plan named by the user first, then the linked issue or a relevant repo document. Use the agreed tracker workflow when needed. If no spec is available, review what the evidence supports and state that full spec coverage could not be assessed. Standards cover applicable repository rules and material design risks. Skip findings already enforced by the tooling unless they explain a gap the tooling misses.
-- In a **focused review**, give one named question to one reviewer. When several questions call for different investigations, distribute them. If asked for a specialist review without named risks, choose up to two risks from the diff. Keep the requested scope when selecting guidance.
+- In a **general review**, check both the originating requirements and repo standards when they apply. Requirements cover missing or incorrect behavior, regressions, and changes outside scope. Use a spec or plan named by the user first, then the linked issue or a relevant repo document. Use the agreed tracker workflow when needed. If no spec is available, review what the evidence supports and state that full spec coverage could not be assessed. Standards cover applicable repository rules and material design risks. Skip findings already enforced by the tooling unless they explain a gap the tooling misses.
+- In a **focused review**, frame each investigation around one named question. If delegation is authorized, assign distinct questions to separate reviewers where useful. If asked for a specialist review without named risks, choose up to two risks from the diff. Keep the requested scope when selecting guidance.
 
 ## Load guidance when the diff warrants it
 
